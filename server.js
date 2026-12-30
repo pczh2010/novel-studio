@@ -87,6 +87,8 @@ function loadProject(id) {
 function updateProject(id, fields) {
   const cur = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
   if (!cur) return null;
+  if (fields.title !== undefined && !String(fields.title).trim()) delete fields.title;
+  if (fields.target_words !== undefined) fields.target_words = Math.min(20000, Math.max(100, Number(fields.target_words) || 2500));
   const map = {
     title: 'title', idea: 'idea', genre: 'genre', status: 'status',
     settings: ['settings_json', v => JSON.stringify(v || {})],
@@ -165,7 +167,8 @@ function upsertChapter(projectId, num, data) {
   const content = data.content ?? (existing ? existing.content : '');
   const plan = data.plan ?? (existing ? parse(existing.plan_json, {}) : {});
   const title = data.title ?? (existing ? existing.title : '');
-  const status = data.status ?? (existing ? existing.status : 'planned');
+  let status = data.status ?? (existing ? existing.status : 'planned');
+  if (status === 'planned' && String(content).trim()) status = 'draft';
   if (existing) {
     db.prepare('UPDATE chapters SET title=?, plan_json=?, content=?, words=?, status=?, updated_at=? WHERE id=?')
       .run(title, JSON.stringify(plan || {}), content, countWords(content), status, now(), existing.id);
@@ -173,6 +176,7 @@ function upsertChapter(projectId, num, data) {
     db.prepare('INSERT INTO chapters(project_id, num, title, plan_json, content, words, status, updated_at) VALUES(?,?,?,?,?,?,?,?)')
       .run(projectId, num, title, JSON.stringify(plan || {}), content, countWords(content), status, now());
   }
+  db.prepare('UPDATE projects SET updated_at = ? WHERE id = ?').run(now(), projectId);
   return db.prepare('SELECT * FROM chapters WHERE project_id = ? AND num = ?').get(projectId, num);
 }
 
@@ -208,6 +212,10 @@ function settingSummary(project) {
   }
   push('主线冲突', s.mainConflict);
   push('爽点节奏', s.pacing);
+  push('主题定调', s.theme);
+  push('避坑禁忌', s.taboos);
+  push('结尾定调', s.ending);
+  push('设定备注', s.notes);
   push('数值账本', s.ledger);
   push('禁用句式', s.bannedPhrases);
   return lines.join('\n\n');
@@ -353,14 +361,14 @@ function postCheck(project, num){
   if(prev?.content){
     const prevTail=prev.content.slice(-200), head=ch.content.slice(0,200);
     const sceneWords=['第二天','次日','翌日','与此同时','另一边','回到','来到','清晨','夜里','傍晚'];
-    if(!sceneWords.some(w=>head.includes(w)) && !ngrams(prevTail,6).size===false){
+    if(!sceneWords.some(w=>head.includes(w))){ 
       const a=ngrams(prevTail,6), b=ngrams(head,6);
       const overlap=[...b].filter(x=>a.has(x)).length/Math.max(1,b.size);
       if(overlap<0.02) add('info','连贯','与上章结尾衔接弱（无时间/场景交代且文本重叠低）',1,'加一句时间或场景过渡');
     }
   }
   // 重复：段落/句式与前文章节比对（8字片段重叠率）
-  const prevChapters=project.chapters.filter(c=>c.num<num&&(c.content||'').trim());
+  const prevChapters=project.chapters.filter(c=>c.num<num&&(c.content||'').trim()).slice(-20);
   if(prevChapters.length){
     const prevGrams=new Map();
     for(const pc of prevChapters) for(const g of ngrams(pc.content,8)) if(!prevGrams.has(g)) prevGrams.set(g,pc.num);
@@ -462,7 +470,7 @@ const GEN = {
     ], onDelta: () => {} });
     const list = parseJsonLoose(out);
     if (!Array.isArray(list)) throw new Error('ideas 应返回数组');
-    return list.slice(0, 3).map(x => typeof x === 'string' ? { title: '', summary: x } : x);
+    return list.slice(0, 3).map(x => typeof x === 'string' ? { title: '', summary: x } : { title: String(x?.title||''), summary: String(x?.summary||x?.idea||'') });
   },
   async setting(project, signal) {
     const sys = renderPrompt('setting_system', { genre: project.genre });
@@ -586,15 +594,206 @@ const GEN = {
   },
 };
 
+// ---------- 梗概导入：解析 / 预览 / 合并 ----------
+const cleanMd = s => String(s || '').replace(/\*\*/g, '').trim();
+function splitSections(text) {
+  const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
+  const sections = []; let cur = { heading: '', level: 0, body: [] };
+  for (const line of lines) {
+    const m = line.match(/^(#{1,3})\s+(.+?)\s*$/);
+    if (m) { sections.push(cur); cur = { heading: cleanMd(m[2]), level: m[1].length, body: [] }; }
+    else cur.body.push(line);
+  }
+  sections.push(cur);
+  return sections.map(s => ({ heading: s.heading, level: s.level, body: s.body.join('\n').trim() })).filter(s => s.heading || s.body);
+}
+function parseVolumesFromText(body, volumes, seen) {
+  // 表格行 | 第一卷 | 四川乡下童年 | 第1-120章 | 120 |
+  for (const line of String(body).split('\n')) {
+    const cells = line.split('|').map(x => cleanMd(x)).filter(Boolean);
+    if (cells.length >= 3 && /第.+卷/.test(cells[0]) && !/^-+$/.test(cells[0])) {
+      const range = cells.find(c => /第\s*\d+\s*[-–—~]\s*\d+\s*章/.test(c)) || '';
+      const title = cells[1] || cells[0];
+      const key = title + range;
+      if (!seen.has(key)) { seen.add(key); volumes.push({ index: volumes.length + 1, title, summary: range ? `章节范围：${range}` : '', chapterRange: range }); }
+    }
+  }
+}
+function parseSynopsis(text) {
+  const raw = String(text || '').trim();
+  if (!raw) throw new Error('导入内容为空');
+  if (raw.length > 500000) throw new Error('导入内容过长（上限50万字）');
+  const sections = splitSections(raw);
+  const draft = { title: '', idea: '', genre: '', target_words: 2500,
+    settings: { world: '', factions: '', powerSystem: '', mainConflict: '', pacing: '', theme: '', taboos: '', ending: '', notes: '', ledger: '', bannedPhrases: '', characters: [] },
+    outline: { volumes: [] }, style: { authors: '', features: '' }, foreshadows: [], sections: [] };
+  const volSeen = new Set();
+  const appendNote = (heading, body) => { draft.settings.notes += (draft.settings.notes ? '\n\n' : '') + `【${heading}】\n${body}`; };
+  const appendField = (obj, key, body) => { obj[key] = obj[key] ? obj[key] + '\n\n' + body : body; };
+  for (const sec of sections) {
+    const h = sec.heading, body = sec.body;
+    let mapped = '设定档案备注';
+    if (sec.level === 1 && h) {
+      const m = h.match(/《([^》]+)》/); draft.title = m ? m[1] : h.replace(/^(故事梗概|梗概)[:：]?\s*/, '');
+      mapped = '书名'; if (body) appendNote(h, body);
+    } else if (/一句话梗概|梗概|创意|简介/.test(h) && !/1000|总梗概|卷/.test(h)) { appendField(draft, 'idea', cleanMd(body)); mapped = '创意/梗概'; }
+    else if (/主题|总定调|定调/.test(h) && !/结尾/.test(h)) { appendField(draft.settings, 'theme', body); mapped = '设定·主题定调'; }
+    else if (/结尾|结局/.test(h)) { appendField(draft.settings, 'ending', body); mapped = '设定·结尾定调'; }
+    else if (/避坑|禁忌|雷区|不要写/.test(h)) { appendField(draft.settings, 'taboos', body); mapped = '设定·避坑禁忌'; }
+    else if (/文风|风格/.test(h)) {
+      appendField(draft.style, 'features', body); mapped = '文风档案';
+      const am = body.match(/参考\s*([^\s（(，,。]+)/); if (am && !draft.style.authors) draft.style.authors = am[1];
+    }
+    else if (/伏笔/.test(h)) {
+      mapped = '伏笔清单';
+      for (const line of body.split('\n')) {
+        const t = cleanMd(line.replace(/^[-*]\s*/, ''));
+        if (t && !/^伏笔/.test(t)) draft.foreshadows.push({ desc: t, plantedChapter: '', planChapter: '' });
+      }
+      if (!draft.foreshadows.length && body) appendNote(h, body);
+    }
+    else if (/第.+卷/.test(h)) {
+      mapped = '大纲·分卷';
+      const rangeM = h.match(/第\s*\d+\s*[-–—~]\s*\d+\s*章/);
+      const title = h.replace(/[（(].*$/, '').replace(/^第.+?卷\s*/, '').trim() || h;
+      const key = title + (rangeM ? rangeM[0] : '');
+      const existing = draft.outline.volumes.find(v => (v.title + (v.chapterRange || '')) === key || v.title === title);
+      if (existing) { existing.summary = (existing.chapterRange ? `章节范围：${existing.chapterRange}\n` : '') + body; }
+      else { volSeen.add(key); draft.outline.volumes.push({ index: draft.outline.volumes.length + 1, title, summary: (rangeM ? `章节范围：${rangeM[0]}\n` : '') + body, chapterRange: rangeM ? rangeM[0] : '' }); }
+    }
+    else if (/卷目|章数分配|1000章|大纲|故事结构|结构/.test(h)) {
+      mapped = '大纲·分卷';
+      const before = draft.outline.volumes.length;
+      parseVolumesFromText(body, draft.outline.volumes, volSeen);
+      // 编号阶段列表 1. **农村童年**：... 也认作分卷
+      for (const line of body.split('\n')) {
+        const m = line.match(/^\d+[.、]\s*\*\*(.+?)\*\*[:：]?\s*(.*)$/);
+        if (m && !draft.outline.volumes.some(v => v.title === m[1])) draft.outline.volumes.push({ index: draft.outline.volumes.length + 1, title: m[1], summary: m[2] || '', chapterRange: '' });
+      }
+      const rest = body.split('\n').filter(l => !l.trim().startsWith('|') && !/^\d+[.、]\s*\*\*/.test(l)).join('\n').trim();
+      if (rest && draft.outline.volumes.length === before) appendNote(h, body);
+      else if (rest) appendNote(h, rest);
+    }
+    else if (/主角|主人公/.test(h)) {
+      mapped = '人物卡·主角';
+      const nm = cleanMd(body).match(/名字[:：]\s*([^\s（(，。]+)/);
+      draft.settings.characters.push({ name: nm ? nm[1] : '主角', role: '主角', personality: body, motivation: '', relations: '', arc: '', scenePlan: '' });
+    }
+    else if (/人物|角色|配角/.test(h)) {
+      mapped = '人物卡';
+      const lines = body.split('\n').filter(l => l.trim());
+      let added = 0;
+      for (const line of lines) {
+        const m = cleanMd(line.replace(/^[-*]\s*/, '')).match(/^([^：:，,（(]{2,8})[：:（(]\s*(.*)$/);
+        if (m) { draft.settings.characters.push({ name: m[1], role: '', personality: m[2], motivation: '', relations: '', arc: '', scenePlan: '' }); added++; }
+      }
+      if (!added && body) appendNote(h, body);
+    }
+    else if (/地点|地图|人生轨迹|场景|势力/.test(h)) {
+      mapped = '设定·地图与势力';
+      // 地点段里混入的编号阶段列表拆去分卷
+      const stageLines = [], restLines = [];
+      for (const line of body.split('\n')) (/^\d+[.、]\s*\*\*/.test(line) ? stageLines : restLines).push(line);
+      appendField(draft.settings, 'factions', restLines.join('\n').trim());
+      for (const line of stageLines) {
+        const m = line.match(/^\d+[.、]\s*\*\*(.+?)\*\*[:：]?\s*(.*)$/);
+        if (m && !draft.outline.volumes.some(v => v.title === m[1])) draft.outline.volumes.push({ index: draft.outline.volumes.length + 1, title: m[1], summary: m[2] || '', chapterRange: '' });
+      }
+      if (stageLines.length) mapped += ' + 大纲·分卷';
+    }
+    else if (/世界|背景/.test(h)) { appendField(draft.settings, 'world', body); mapped = '设定·背景世界'; }
+    else if (/修仙|力量|体系|书页|系统|金手指|能力/.test(h)) { appendField(draft.settings, 'powerSystem', body); mapped = '设定·力量体系'; }
+    else if (/冲突|主线/.test(h)) { appendField(draft.settings, 'mainConflict', body); mapped = '设定·主线冲突'; }
+    else if (/节奏|爽点/.test(h)) { appendField(draft.settings, 'pacing', body); mapped = '设定·爽点节奏'; }
+    else if (/数值|账本/.test(h)) { appendField(draft.settings, 'ledger', body); mapped = '设定·数值账本'; }
+    else if (/禁用|套话/.test(h)) { appendField(draft.settings, 'bannedPhrases', body); mapped = '设定·禁用句式'; }
+    else if (h && body) {
+      // 像「三花娘娘（大猫）」这类具名小节认作人物卡；其余进备注
+      const nameM = h.match(/^([^\s（(]{2,8})[（(]/);
+      if (nameM && /猫|娘娘|先生|小姐|师父|师傅/.test(h)) {
+        mapped = '人物卡';
+        draft.settings.characters.push({ name: nameM[1], role: h, personality: body, motivation: '', relations: '', arc: '', scenePlan: '' });
+      } else appendNote(h, body);
+    } else if (body) { appendNote('导入备注', body); }
+    draft.sections.push({ heading: h || '（无标题）', mapped, chars: body.length, preview: body.slice(0, 120) });
+  }
+  // 同一份梗概里既有编号阶段列表又有带章数范围的卷表时，以卷表为准，避免重复分卷
+  if (draft.outline.volumes.some(v => v.chapterRange) && draft.outline.volumes.length > draft.outline.volumes.filter(v => v.chapterRange).length) {
+    draft.outline.volumes = draft.outline.volumes.filter(v => v.chapterRange || (v.summary || '').length > 200);
+  }
+  draft.outline.volumes.forEach((v, i) => v.index = i + 1);
+  if (!draft.idea && draft.settings.theme) { draft.idea = draft.settings.theme.split('\n')[0].replace(/^[-*]\s*/, ''); draft.ideaFallback = true; }
+  const all = raw;
+  draft.genre = /日常|治愈/.test(all) && /修仙|成仙/.test(all) ? '都市日常·治愈仙侠' : /玄幻/.test(all) ? '玄幻' : /都市/.test(all) ? '都市' : /仙侠|修仙/.test(all) ? '仙侠' : /悬疑/.test(all) ? '悬疑' : '';
+  return draft;
+}
+function mergeImport(project, draft, selected) {
+  // 追加合并：不覆盖已有内容；同名人物/同名分卷/同描述伏笔报冲突并跳过（内容进备注）
+  const sel = k => !selected || selected.includes(k);
+  const report = { added: [], conflicts: [], skipped: [] };
+  const settings = { ...(project.settings || {}) };
+  const appendText = (obj, key, val, label) => {
+    if (!val || !String(val).trim()) return;
+    const cur = typeof obj[key] === 'string' ? obj[key] : (obj[key] ? JSON.stringify(obj[key]) : '');
+    if (cur.includes(String(val).slice(0, 60))) { report.skipped.push(label + '（已存在相同内容）'); return; }
+    obj[key] = cur ? cur + '\n\n【导入追加】\n' + val : val;
+    report.added.push(label);
+  };
+  if (sel('idea') && !(draft.ideaFallback && project.idea)) appendText(project, 'idea', draft.idea, '创意/梗概');
+  if (sel('genre') && draft.genre && !project.genre) { project.genre = draft.genre; report.added.push('题材'); }
+  if (sel('settings')) {
+    for (const k of ['world','factions','powerSystem','mainConflict','pacing','theme','taboos','ending','notes','ledger','bannedPhrases'])
+      appendText(settings, k, draft.settings?.[k], '设定·' + k);
+    const chars = Array.isArray(settings.characters) ? [...settings.characters] : [];
+    for (const c of (draft.settings?.characters || [])) {
+      const exist = chars.find(x => x.name && x.name === c.name);
+      if (exist) {
+        if ((exist.personality || '').includes((c.personality || '').slice(0, 40))) report.skipped.push(`人物「${c.name}」（已存在）`);
+        else { report.conflicts.push(`人物「${c.name}」已存在，未覆盖，导入内容已追加到设定备注`); appendText(settings, 'notes', `【导入人物·${c.name}】\n${c.personality || ''}`, '设定备注'); }
+      } else { chars.push(c); report.added.push(`人物「${c.name}」`); }
+    }
+    settings.characters = chars;
+  }
+  project.settings = settings;
+  if (sel('outline')) {
+    const outline = { ...(project.outline || {}) };
+    const volumes = Array.isArray(outline.volumes) ? [...outline.volumes] : [];
+    for (const v of (draft.outline?.volumes || [])) {
+      const exist = volumes.find(x => x.title === v.title);
+      if (exist) {
+        const existBody = (exist.summary || '').replace(/章节范围：[^\n]*\n?/, '').trim();
+        if (existBody.length < 50 && (v.summary || '').length > (exist.summary || '').length) { exist.summary = v.summary; report.added.push(`补全分卷「${v.title}」详情`); }
+        else if ((exist.summary || '').length >= (v.summary || '').length) report.skipped.push(`分卷「${v.title}」（已有更完整内容）`);
+        else { report.conflicts.push(`分卷「${v.title}」已存在，未覆盖；导入版更长，已追加到设定备注`); appendText(settings, 'notes', `【导入分卷·${v.title}】\n${v.summary}`, '设定备注'); }
+      } else { volumes.push({ ...v, index: volumes.length + 1 }); report.added.push(`分卷「${v.title}」`); }
+    }
+    outline.volumes = volumes; project.outline = outline;
+  }
+  if (sel('style') && draft.style?.features) {
+    const style = { ...(project.style || {}) };
+    if (!style.features) { project.style = { authors: draft.style.authors || '', features: draft.style.features, source: 'import' }; report.added.push('文风档案'); }
+    else if (!style.features.includes(draft.style.features.slice(0, 60))) { report.conflicts.push('文风档案已存在，未覆盖，导入内容已追加到设定备注'); appendText(settings, 'notes', `【导入文风】\n${draft.style.features}`, '设定备注'); }
+  }
+  if (sel('foreshadows') && draft.foreshadows?.length) {
+    const state = { characters: [], foreshadows: [], timeline: [], ...(project.state || {}) };
+    for (const f of draft.foreshadows) {
+      if (state.foreshadows.some(x => x.desc === f.desc)) report.skipped.push('伏笔（已存在）');
+      else { state.foreshadows.push(f); report.added.push('伏笔'); }
+    }
+    project.state = state;
+  }
+  return report;
+}
+
 // ---------- HTTP ----------
 function sendSse(event, data) { sseClients.forEach(res => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); }
 const sseClients = new Set();
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
-    let data = '';
-    req.on('data', c => { data += c; if (data.length > 20e6) { reject(new Error('请求体过大')); req.destroy(); } });
-    req.on('end', () => { try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('请求体不是合法 JSON')); } });
+    const chunks = []; let size = 0;
+    req.on('data', c => { size += c.length; if (size > 20e6) { reject(new Error('请求体过大')); req.destroy(); return; } chunks.push(c); });
+    req.on('end', () => { const data = Buffer.concat(chunks).toString('utf8'); try { resolve(data ? JSON.parse(data) : {}); } catch { reject(new Error('请求体不是合法 JSON')); } });
     req.on('error', reject);
   });
 }
@@ -626,6 +825,20 @@ const server = http.createServer(async (req, res) => {
       } catch (e) { return json(res, 200, { ok: false, error: e.message }); }
     }
 
+    if (p === '/api/import/preview' && req.method === 'POST') {
+      const b = await readBody(req);
+      return json(res, 200, parseSynopsis(b.text || ''));
+    }
+    if (p === '/api/projects/import' && req.method === 'POST') {
+      const b = await readBody(req);
+      const draft = b.draft || parseSynopsis(b.text || '');
+      const r = db.prepare('INSERT INTO projects(title, idea, genre, target_words, settings_json, outline_json, style_json, state_json, status) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(String(b.title || draft.title || '未命名作品').trim() || '未命名作品', draft.idea || '', draft.genre || '', Number(draft.target_words) || 2500,
+          JSON.stringify(draft.settings || {}), JSON.stringify(draft.outline || {}), JSON.stringify(draft.style || {}),
+          JSON.stringify({ characters: [], foreshadows: draft.foreshadows || [], timeline: [] }),
+          draft.outline?.volumes?.length ? 'outline' : 'setting');
+      return json(res, 200, loadProject(Number(r.lastInsertRowid)));
+    }
     if (p === '/api/projects' && req.method === 'GET') {
       const rows = db.prepare("SELECT id, title, genre, status, updated_at, (SELECT COUNT(*) FROM chapters WHERE project_id = projects.id AND status = 'confirmed') AS done, (SELECT COALESCE(SUM(words),0) FROM chapters WHERE project_id = projects.id) AS words FROM projects ORDER BY updated_at DESC").all();
       return json(res, 200, rows);
@@ -642,8 +855,17 @@ const server = http.createServer(async (req, res) => {
       if (action === '' && req.method === 'GET') { const pr = loadProject(id); return pr ? json(res, 200, pr) : json(res, 404, { error: '不存在' }); }
       if (action === '' && req.method === 'PUT') { const pr = updateProject(id, await readBody(req)); return pr ? json(res, 200, pr) : json(res, 404, { error: '不存在' }); }
       if (action === '' && req.method === 'DELETE') { db.prepare('DELETE FROM chapters WHERE project_id = ?').run(id); db.prepare('DELETE FROM projects WHERE id = ?').run(id); return json(res, 200, { ok: true }); }
+      if (action === 'import' && req.method === 'POST') {
+        const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
+        const b = await readBody(req);
+        const draft = b.draft || parseSynopsis(b.text || '');
+        const report = mergeImport(project, draft, Array.isArray(b.selected) ? b.selected : null);
+        const saved = updateProject(id, { idea: project.idea, genre: project.genre, settings: project.settings, outline: project.outline, style: project.style, state: project.state });
+        return json(res, 200, { project: saved, report });
+      }
       if (action === 'chapters' && req.method === 'PUT') {
-        const b = await readBody(req); if (!Number.isInteger(b.num)) return json(res, 400, { error: 'num 必须是整数' });
+        if (!loadProject(id)) return json(res, 404, { error: '不存在' });
+        const b = await readBody(req); if (!Number.isInteger(b.num) || b.num < 1) return json(res, 400, { error: '章节号必须是正整数' });
         upsertChapter(id, b.num, b); return json(res, 200, loadProject(id));
       }
       if (action === 'check' && req.method === 'POST') {
@@ -727,10 +949,10 @@ const server = http.createServer(async (req, res) => {
         else if (kind === 'outline') full = await GEN.outline(project, ac.signal);
         else if (kind === 'chapter_plan') full = await GEN.chapterPlan(project, Number(b.num), ac.signal);
         else if (kind === 'chapter') full = await GEN.chapter(project, Number(b.num), ac.signal, b.mode || 'write');
-        if (kind === 'setting') { const s = parseJsonLoose(full); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
-        if (kind === 'setting_item') { const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
-        if (kind === 'outline') { const o = parseJsonLoose(full); applyOutline(id, o); sendSse('done', { kind }); return json(res, 200, { ok: true }); }
-        if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); upsertChapter(id, Number(b.num), { plan, title: plan.title || '', status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
+        if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','ending','notes','ledger','bannedPhrases','characters'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，请重试'); applyOutline(id, o); sendSse('done', { kind }); return json(res, 200, { ok: true }); }
+        if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); upsertChapter(id, Number(b.num), { plan, title: plan.title || '', status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
         if (kind === 'chapter') {
           const content = (b.mode === 'append' && (project.chapters.find(c => c.num === Number(b.num))?.content || '').trim())
             ? project.chapters.find(c => c.num === Number(b.num)).content.replace(/\s+$/, '') + '\n\n' + full.trim()
@@ -748,8 +970,10 @@ const server = http.createServer(async (req, res) => {
         upsertChapter(id, num, { status: 'confirmed' });
         const project = loadProject(id);
         // 确认后自动更新状态（失败不阻塞确认，可手动重试）
-        try { const st = await GEN.updateState(project, num, ch.content, null); updateProject(id, { state: st, status: 'chapter' }); } catch (e) { sendSse('warn', { message: '状态更新失败：' + e.message }); }
-        return json(res, 200, loadProject(id));
+        let stateUpdated = true, stateError = '';
+        try { const st = await GEN.updateState(project, num, ch.content, null); updateProject(id, { state: st, status: 'chapter' }); } catch (e) { stateUpdated = false; stateError = e.message; sendSse('warn', { message: '状态更新失败：' + e.message }); }
+        const pr = loadProject(id); pr.stateUpdated = stateUpdated; pr.stateError = stateError;
+        return json(res, 200, pr);
       }
       if (action === 'export-all' && req.method === 'GET') {
         const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
@@ -758,7 +982,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (action === 'export' && req.method === 'GET') {
         const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
-        const parts = [project.title, '', ...(project.chapters.map(c => `第${c.num}章 ${c.title}\n\n${c.content}\n`))];
+        const written = project.chapters.filter(c => (c.content || '').trim()); const parts = [project.title, '', ...(written.length ? written.map(c => `第${c.num}章 ${c.title}\n\n${c.content.trim()}\n`) : ['（暂无正文）'])];
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(project.title + '.txt')}` });
         return res.end(parts.join('\n\n'));
       }
@@ -766,7 +990,7 @@ const server = http.createServer(async (req, res) => {
     // 静态文件
     let file = p === '/' ? '/index.html' : p;
     const fp = path.normalize(path.join(ROOT, 'public', file));
-    if (!fp.startsWith(path.join(ROOT, 'public'))) return json(res, 403, { error: '禁止访问' });
+    if (fp !== path.join(ROOT, 'public') && !fp.startsWith(path.join(ROOT, 'public') + path.sep)) return json(res, 403, { error: '禁止访问' });
     if (!fs.existsSync(fp) || fs.statSync(fp).isDirectory()) return json(res, 404, { error: '未找到' });
     res.writeHead(200, { 'Content-Type': MIME[path.extname(fp)] || 'application/octet-stream' });
     return res.end(fs.readFileSync(fp));
