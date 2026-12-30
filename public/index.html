@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 小说创作台</title>
-<link rel="stylesheet" href="/style.css?v=20261231-check">
+<link rel="stylesheet" href="/style.css?v=20261231-import">
 </head>
 <body>
 <div id="app" class="list-mode">
@@ -25,6 +25,8 @@
         <h1>AI 小说创作台</h1>
         <p>给一个创意，AI 补全世界观与大纲；你逐关核查修改，AI 按确认的设定逐章生成正文。设定集是唯一真相源，每章确认后自动更新人物状态与伏笔。</p>
         <button class="primary" id="btnNewProject">+ 新建作品</button>
+        <button id="btnImportNew" style="margin-left:8px">📥 导入梗概新建</button>
+        <p class="hint" style="margin-top:10px">已有故事梗概（.md / .txt）？导入后自动拆成设定档案、大纲分卷、人物卡与伏笔，预览确认再保存。</p>
       </div>
       <div class="project-list" id="projectList"></div>
     </section>
@@ -59,6 +61,7 @@
         <button id="btnBack" class="small">← 返回列表</button>
         <h1 class="page-title" id="projTitle"></h1>
         <span class="spacer"></span>
+        <button id="btnImportAppend" class="small">📥 导入梗概</button>
         <button id="btnExport" class="small">导出正文 TXT</button>
         <button id="btnExportAll" class="small primary">导出全部 TXT</button>
       </div>
@@ -133,12 +136,14 @@
         </div>
         <div class="section">
           <h2>章节细纲 <span class="hint">点击章节进入编辑；标题/事件/冲突/钩子均可改</span></h2>
+          <div class="actions" style="margin:0 0 10px"><button class="small" id="btnAddChapter">+ 手动新建章节</button></div>
           <div id="planList"></div>
         </div>
       </div>
 
       <!-- 章节关 -->
       <div id="stage-chapter" class="stage hidden">
+        <div class="section hidden" id="chapterEmptyHint"><h2>还没有章节</h2><p class="muted">先在大纲关生成分卷大纲与细纲，或点下方按钮手动新建第一章。导入的梗概分卷在大纲关查看。</p><div class="actions"><button class="primary" onclick="document.querySelector('[data-stage=outline]').click()">去大纲关</button></div></div>
         <div class="section" id="chapterEditor">
           <div class="toolbar">
             <span class="muted" id="chNum"></span>
@@ -209,6 +214,6 @@
 <div id="modalRoot"></div>
 <div class="toast-wrap" id="toastRoot"></div>
 
-<script src="/app.js?v=20261231-check"></script>
+<script src="/app.js?v=20261231-import"></script>
 </body>
 </html>
