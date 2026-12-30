@@ -108,6 +108,56 @@ function updateProject(id, fields) {
   return loadProject(id);
 }
 
+function formatValue(v, indent = '') {
+  if (v === null || v === undefined || v === '') return '';
+  if (typeof v === 'string') return v;
+  if (typeof v !== 'object') return String(v);
+  if (Array.isArray(v)) {
+    return v.map(item => {
+      if (item && typeof item === 'object') {
+        const lines = Object.entries(item).filter(([, val]) => val !== '' && val !== null && val !== undefined)
+          .map(([k, val]) => `${indent}- ${k}：${formatValue(val, indent + '  ')}`);
+        return lines.join('\n');
+      }
+      return `${indent}- ${item}`;
+    }).filter(Boolean).join('\n');
+  }
+  return Object.entries(v).filter(([, val]) => val !== '' && val !== null && val !== undefined && !(Array.isArray(val) && !val.length) && !(typeof val === 'object' && !Array.isArray(val) && !Object.keys(val).length))
+    .map(([k, val]) => {
+      const text = formatValue(val, indent + '  ');
+      return text.includes('\n') ? `${indent}【${k}】\n${text}` : `${indent}${k}：${text}`;
+    }).join('\n\n');
+}
+function buildExportAll(project) {
+  const parts = [project.title];
+  if (project.genre) parts.push(`题材：${project.genre}`);
+  if (project.idea) parts.push(`【创意 / 梗概】\n${project.idea}`);
+  const settings = formatValue(project.settings);
+  if (settings) parts.push(`【设定集】\n\n${settings}`);
+  const style = formatValue(project.style);
+  if (style) parts.push(`【文风档案】\n\n${style}`);
+  const outlineParts = [];
+  const volumes = project.outline && Array.isArray(project.outline.volumes) ? project.outline.volumes : [];
+  if (volumes.length) outlineParts.push(`【分卷大纲】\n${formatValue(volumes)}`);
+  const planLines = project.chapters.map(c => {
+    const plan = c.plan || {};
+    const bits = [`第${c.num}章 ${c.title || ''}`.trim()];
+    if (plan.core || plan.event) bits.push(`核心事件：${plan.core || plan.event}`);
+    if (plan.conflict) bits.push(`冲突：${plan.conflict}`);
+    if (plan.hook) bits.push(`钩子：${plan.hook}`);
+    return bits.join('\n');
+  });
+  if (planLines.length) outlineParts.push(`【章节细纲】\n\n${planLines.join('\n\n')}`);
+  if (outlineParts.length) parts.push(`【大纲】\n\n${outlineParts.join('\n\n')}`);
+  const state = formatValue(project.state);
+  if (state) parts.push(`【人物状态 / 伏笔 / 时间线】\n\n${state}`);
+  const written = project.chapters.filter(c => (c.content || '').trim());
+  if (written.length) {
+    parts.push('【正文】');
+    for (const c of written) parts.push(`第${c.num}章 ${c.title || ''}\n\n${c.content.trim()}`);
+  }
+  return parts.join('\n\n\n') + '\n';
+}
 function countWords(s) { return (s || '').replace(/\s/g, '').length; }
 
 function upsertChapter(projectId, num, data) {
@@ -356,7 +406,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, loadProject(Number(r.lastInsertRowid)));
     }
     // 路由：/api/projects/:id  或  /api/projects/:id/<action>  或  /api/projects/:id/gen/<kind>
-    const mp = p.match(/^\/api\/projects\/(\d+)(?:\/([a-zA-Z_]+(?:\/[a-zA-Z_]+)?))?$/);
+    const mp = p.match(/^\/api\/projects\/(\d+)(?:\/([a-zA-Z_-]+(?:\/[a-zA-Z_]+)?))?$/);
     if (mp) {
       const id = Number(mp[1]), action = mp[2] || '';
       if (action === '' && req.method === 'GET') { const pr = loadProject(id); return pr ? json(res, 200, pr) : json(res, 404, { error: '不存在' }); }
@@ -418,6 +468,11 @@ const server = http.createServer(async (req, res) => {
         // 确认后自动更新状态（失败不阻塞确认，可手动重试）
         try { const st = await GEN.updateState(project, num, ch.content, null); updateProject(id, { state: st, status: 'chapter' }); } catch (e) { sendSse('warn', { message: '状态更新失败：' + e.message }); }
         return json(res, 200, loadProject(id));
+      }
+      if (action === 'export-all' && req.method === 'GET') {
+        const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
+        res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(project.title + '.txt')}` });
+        return res.end(buildExportAll(project));
       }
       if (action === 'export' && req.method === 'GET') {
         const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
