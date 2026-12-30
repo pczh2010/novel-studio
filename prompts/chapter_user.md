@@ -22,3 +22,5 @@
 {{prevEnding}}
 
 请写出第 {{num}} 章正文，约 {{target_words}} 字。
+
+{{checks}}

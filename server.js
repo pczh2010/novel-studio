@@ -204,12 +204,197 @@ function settingSummary(project) {
   push('地图与势力', s.factions);
   push('力量体系', s.powerSystem);
   if (Array.isArray(s.characters) && s.characters.length) {
-    push('主要人物', s.characters.map(c => `- ${c.name || ''}（${c.role || ''}）：性格 ${c.personality || ''}；动机 ${c.motivation || ''}；关系 ${c.relations || ''}`).join('\n'));
+    push('主要人物', s.characters.map(c => `- ${c.name || ''}（${c.role || ''}）：性格 ${c.personality || ''}；动机 ${c.motivation || ''}；关系 ${c.relations || ''}；实景戏计划 ${c.scenePlan || ''}`).join('\n'));
   }
   push('主线冲突', s.mainConflict);
   push('爽点节奏', s.pacing);
+  push('数值账本', s.ledger);
+  push('禁用句式', s.bannedPhrases);
   return lines.join('\n\n');
 }
+
+// ---------- 质量检查（数值账本/细纲/出场/主动性/套话/时间线/伏笔） ----------
+const DEFAULT_BANNED = ['心里那根弦','绷了一早上的弦','脑子里嗡了一下','脑子嗡的一声','凉飕飕的','心头一震','瞳孔骤缩','嘴角勾起一抹','空气仿佛凝固','时间仿佛静止','不由得倒吸一口凉气'];
+const PLAN_MIN_CHARS = 60;
+function planText(plan){ return [plan?.core,plan?.conflict,plan?.hook,plan?.event].filter(Boolean).join(''); }
+function bannedList(project){
+  const raw = project.settings?.bannedPhrases;
+  if (Array.isArray(raw)) return raw.filter(Boolean);
+  if (typeof raw === 'string' && raw.trim()) return raw.split(/[\n,，、]/).map(x=>x.trim()).filter(Boolean);
+  return DEFAULT_BANNED;
+}
+function ledgerRules(project){
+  const raw = project.settings?.ledger;
+  const text = typeof raw === 'string' ? raw : (raw?.rules || '');
+  const rules=[];
+  for (const line of String(text).split('\n')){
+    const m = line.match(/(.+?)\s*(?:->|→|=)\s*(.+?)\s*[x×*]\s*([\d.]+)/);
+    if (m) rules.push({from:m[1].trim(), to:m[2].trim(), ratio:Number(m[3])});
+  }
+  return rules;
+}
+// 抽取「标签 +数字 / 标签数字->数字」类数值变动
+function extractNumbers(content){
+  const out={};
+  const re=/([\u4e00-\u9fa5A-Za-z]{2,8}?)(?:增量|变化)?\s*(?:[+＋]\s*([\d.]+)%?|[:：]?\s*([\d.]+)\s*(?:→|->)\s*([\d.]+))/g;
+  let m; while((m=re.exec(content||''))){
+    const label=m[1].replace(/^(?:的|了|为|是)/,'');
+    const delta = m[2]!==undefined ? Number(m[2]) : Number(m[4])-Number(m[3]);
+    if (label && isFinite(delta)) (out[label] ||= []).push(delta);
+  }
+  return out;
+}
+function charStats(project){
+  const chars=(project.settings?.characters||[]).filter(c=>c.name);
+  return chars.map(c=>{
+    let lastAppear=0,lastScene=0,mentions=0,dialogues=0;
+    for (const ch of project.chapters){
+      const text=ch.content||''; if(!text) continue;
+      const cnt=text.split(c.name).length-1; if(!cnt) continue;
+      mentions+=cnt; lastAppear=ch.num;
+      // 实景：名字附近80字内有对话引号
+      const sceneRe=new RegExp(c.name+'.{0,12}(说|道|问|喊)','s');
+      if(sceneRe.test(text)){lastScene=ch.num;dialogues++;}
+    }
+    return {name:c.name,role:c.role||'',scenePlan:c.scenePlan||'',lastAppear,lastScene,mentions,dialogues};
+  });
+}
+function checkProject(project, num){
+  const issues=[]; const add=(level,type,msg)=>issues.push({level,type,msg});
+  const written=project.chapters.filter(c=>(c.content||'').trim());
+  const maxWritten=written.length?Math.max(...written.map(c=>c.num)):0;
+  const targets=num?[project.chapters.find(c=>c.num===num)].filter(Boolean):project.chapters;
+  for (const ch of targets){
+    if (planText(ch.plan).replace(/\s/g,'').length < PLAN_MIN_CHARS)
+      add('error','细纲',`第${ch.num}章细纲不足${PLAN_MIN_CHARS}字（现${planText(ch.plan).replace(/\s/g,'').length}字），禁止生成正文，先补细纲或一键批量生成细纲草稿`);
+    const content=ch.content||'';
+    if (content.trim()){
+      for (const phrase of bannedList(project)){
+        const n=content.split(phrase).length-1;
+        if(n) add('warn','套话',`第${ch.num}章命中禁用句式「${phrase}」×${n}`);
+      }
+      const sysCount=(content.match(/判定[:：]/g)||[]).length;
+      if(sysCount>=4) add('warn','套话',`第${ch.num}章系统词条「判定：」重复${sysCount}次，需变体句式或让系统说人话`);
+      // 数值账本核对
+      const nums=extractNumbers(content);
+      for (const r of ledgerRules(project)){
+        const fromKey=Object.keys(nums).find(k=>k.includes(r.from)||r.from.includes(k));
+        const toKey=Object.keys(nums).find(k=>k.includes(r.to)||r.to.includes(k));
+        if(fromKey&&toKey){
+          const expect=nums[fromKey][0]*r.ratio, actual=nums[toKey][0];
+          if(Math.abs(expect-actual)>0.011) add('error','数值账本',`第${ch.num}章数值对不上：${r.from}变动${nums[fromKey][0]}，按账本${r.to}应为${expect}，正文写${actual}`);
+        }
+      }
+      // 主角主动性
+      const hero=(project.settings?.characters||[])[0]?.name||'';
+      const activeMarkers=['决定','选择','主动','试探','故意','抛','拒绝','坦白','反击','出手'];
+      const activeCount=activeMarkers.reduce((a,w)=>a+(content.split(w).length-1),0);
+      if(!ch.plan?.activeChoice && activeCount<2)
+        add('warn','主动性',`第${ch.num}章主角${hero?'「'+hero+'」':''}主动行动不足（标记${activeCount}处、细纲未填主动选择），至少安排一次主动选择`);
+    }
+    // 时间线衔接
+    const prev=project.chapters.find(c=>c.num===ch.num-1);
+    if(prev && ch.plan?.countdown && prev.plan?.countdown){
+      const toMin=v=>{const m=String(v).match(/(\d+)[:：](\d+)/);return m?Number(m[1])*60+Number(m[2]):null;};
+      const a=toMin(prev.plan.countdown),b=toMin(ch.plan.countdown);
+      const dayJump=/第二天|次日|隔天|翌日/.test((ch.plan.storyTime||'')+(content.slice(0,200)));
+      if(a!==null&&b!==null&&dayJump&&a-b<720)
+        add('error','时间线',`第${ch.num}章时间逻辑异常：已跨到第二天，倒计时却只从${prev.plan.countdown}走到${ch.plan.countdown}（${a-b}分钟）`);
+      if(a!==null&&b!==null&&b>a) add('warn','时间线',`第${ch.num}章倒计时比上章变大（${prev.plan.countdown}→${ch.plan.countdown}），确认是否重置`);
+    }
+  }
+  // 人物出场
+  for (const st of charStats(project)){
+    if(maxWritten>=3 && st.lastAppear && maxWritten-st.lastAppear>=3)
+      add('warn','人物出场',`「${st.name}」已连续${maxWritten-st.lastAppear}章未出场（最后第${st.lastAppear}章），安排实景戏${st.scenePlan?'，计划：'+st.scenePlan:'，且人物卡未填实景戏计划'}`);
+    if(st.mentions>0 && st.lastScene===0)
+      add('warn','人物出场',`「${st.name}」只有提及（${st.mentions}次）从无实景台词，是数字不是人，尽快给一场实景戏`);
+    if(!st.scenePlan) add('info','人物出场',`「${st.name}」人物卡未填实景戏计划`);
+  }
+  // 伏笔超期
+  for (const f of (project.state?.foreshadows||[])){
+    const due=Number(f.planChapter||f.resolveChapter);
+    if(due && !f.resolved && maxWritten>due)
+      add('warn','伏笔',`伏笔「${f.desc}」计划第${due}章回收，现已写到第${maxWritten}章未回收`);
+    if(!due && f.desc) add('info','伏笔',`伏笔「${f.desc}」未填计划回收章`);
+  }
+  for (const ch of targets) if((ch.content||'').trim()) issues.push(...postCheck(project, ch.num));
+  const summary={error:issues.filter(i=>i.level==='error').length,warn:issues.filter(i=>i.level==='warn').length,info:issues.filter(i=>i.level==='info').length};
+  summary.verdict = summary.error? '不通过' : summary.warn? '警告' : '通过';
+  return {issues, summary, charStats:charStats(project), maxWritten};
+}
+
+// ---------- 生成后检查：一致性 / 连贯 / 重复 ----------
+function paragraphs(text){ return (text||'').split(/\n+/).map(x=>x.trim()).filter(x=>x.length>=12); }
+function ngrams(text,n=8){ const t=(text||'').replace(/\s/g,''); const set=new Set(); for(let i=0;i+n<=t.length;i++) set.add(t.slice(i,i+n)); return set; }
+function postCheck(project, num){
+  const issues=[]; const add=(level,type,msg,para,suggest)=>issues.push({level,type,msg,chapter:num,paragraph:para||null,suggest:suggest||''});
+  const ch=project.chapters.find(c=>c.num===num); if(!ch||!(ch.content||'').trim()) return issues;
+  const prev=project.chapters.find(c=>c.num===num-1);
+  const paras=paragraphs(ch.content);
+  // 一致性：人物称呼/状态与设定集、状态表比对
+  const known=new Set([...(project.settings?.characters||[]).map(c=>c.name),...(project.state?.characters||[]).map(c=>c.name)].filter(Boolean));
+  for(const st of (project.state?.characters||[])){
+    if(st.name && st.location && ch.content.includes(st.name)){
+      const locWords=String(st.location).split(/[，,、\s]/).filter(w=>w.length>=2);
+      // 状态表位置与本章场景明显冲突的粗检：本章出现异地词且无移动交代
+      if(locWords.length && !locWords.some(w=>ch.content.includes(w)) && !/(来到|回到|赶到|出发|路上|抵达)/.test(ch.content))
+        add('warn','一致性',`「${st.name}」状态表位置「${st.location}」在本章未出现且无移动交代，确认是否瞬移`,null,'补一句移动交代，或更新状态表位置');
+    }
+  }
+  // 连贯：上章钩子是否接住
+  if(prev?.plan?.hook){
+    const hookWords=String(prev.plan.hook).replace(/[，。！？、；：「」""\s]/g,'');
+    const keys=[]; for(let i=0;i+3<=hookWords.length;i+=3) keys.push(hookWords.slice(i,i+3));
+    const head=ch.content.slice(0,600);
+    if(keys.length && !keys.some(k=>head.includes(k)))
+      add('warn','连贯',`本章开头600字未接住上章钩子「${prev.plan.hook}」`,1,'开头回扣上章钩子的关键人/事/物');
+  }
+  if(prev?.content){
+    const prevTail=prev.content.slice(-200), head=ch.content.slice(0,200);
+    const sceneWords=['第二天','次日','翌日','与此同时','另一边','回到','来到','清晨','夜里','傍晚'];
+    if(!sceneWords.some(w=>head.includes(w)) && !ngrams(prevTail,6).size===false){
+      const a=ngrams(prevTail,6), b=ngrams(head,6);
+      const overlap=[...b].filter(x=>a.has(x)).length/Math.max(1,b.size);
+      if(overlap<0.02) add('info','连贯','与上章结尾衔接弱（无时间/场景交代且文本重叠低）',1,'加一句时间或场景过渡');
+    }
+  }
+  // 重复：段落/句式与前文章节比对（8字片段重叠率）
+  const prevChapters=project.chapters.filter(c=>c.num<num&&(c.content||'').trim());
+  if(prevChapters.length){
+    const prevGrams=new Map();
+    for(const pc of prevChapters) for(const g of ngrams(pc.content,8)) if(!prevGrams.has(g)) prevGrams.set(g,pc.num);
+    paras.forEach((para,i)=>{
+      const gs=ngrams(para,8); if(gs.size<10) return;
+      let hit=0,from=null;
+      for(const g of gs){ if(prevGrams.has(g)){hit++;from=prevGrams.get(g);} }
+      const ratio=hit/gs.size;
+      if(ratio>0.35) add('error','重复',`第${i+1}段与第${from}章高度重复（8字片段重叠${Math.round(ratio*100)}%）`,i+1,'重写该段，换场景细节与句式');
+      else if(ratio>0.18) add('warn','重复',`第${i+1}段与第${from}章有重复迹象（重叠${Math.round(ratio*100)}%）`,i+1,'检查是否为有意呼应，否则改写');
+    });
+    // 章内段落自重复
+    const seen=new Map();
+    paras.forEach((para,i)=>{ const key=para.slice(0,30); if(seen.has(key)) add('warn','重复',`第${i+1}段与本章第${seen.get(key)}段开头重复`,i+1,'合并或改写'); else seen.set(key,i+1); });
+  }
+  return issues;
+}
+
+function checkPromptBlock(project, num){
+  const ch=project.chapters.find(c=>c.num===num);
+  const lines=['【生成硬性要求·质量检查】'];
+  const ledger=project.settings?.ledger;
+  if(ledger) lines.push('数值账本（所有数值变动必须按此换算，结算前先算账）：\n'+(typeof ledger==='string'?ledger:JSON.stringify(ledger)));
+  lines.push('禁用句式（一个都不许出现）：'+bannedList(project).join('、'));
+  lines.push('系统提示/词条句式必须变体，不要反复用「判定：……（变体：……）」，可让系统偶尔说人话。');
+  lines.push('主角本章至少有一次主动选择（主动试探/拒绝/坦白/反击等），不能全程被系统推着走'+(ch?.plan?.activeChoice?`，细纲定的主动选择是：${ch.plan.activeChoice}`:'')+'。');
+  if(ch?.plan?.storyTime) lines.push('本章故事内时间：'+ch.plan.storyTime+(ch.plan.countdown?`，倒计时：${ch.plan.countdown}（与上章衔接，跨天倒计时必须相应减少）`:''));
+  const due=(project.state?.foreshadows||[]).filter(f=>Number(f.planChapter||f.resolveChapter)===num&&!f.resolved);
+  if(due.length) lines.push('本章计划回收伏笔：'+due.map(f=>f.desc).join('；'));
+  const absent=charStats(project).filter(st=>st.lastScene&&num-st.lastScene>=3);
+  if(absent.length) lines.push('久未实景出场人物（本章尽量安排实景台词）：'+absent.map(st=>st.name).join('、'));
+  return lines.join('\n');
+}
+
 // ---------- OpenAI 协议调用 ----------
 function resolveModel(kind) {
   const cfg = getSettings();
@@ -317,7 +502,7 @@ const GEN = {
       const usr = renderPrompt('chapter_append_user', {
         num, title: ch.title, plan: JSON.stringify(ch.plan || {}, null, 2), setting: settingSummary(project),
         state: JSON.stringify(project.state || {}), existing: (ch.content || '').slice(-1200),
-        remaining_words: Math.max(300, (project.target_words || 2500) - countWords(ch.content)),
+        remaining_words: Math.max(300, (project.target_words || 2500) - countWords(ch.content)), checks: checkPromptBlock(project, num),
       });
       return chatStream({ kind: 'chapter', messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }], onDelta: s => sendSse('delta', { text: s }), signal });
     }
@@ -325,9 +510,54 @@ const GEN = {
       num, title: ch.title, plan: JSON.stringify(ch.plan || {}, null, 2),
       setting: settingSummary(project), state: JSON.stringify(project.state || {}),
       prevTitle: prev ? prev.title : '（无）', prevEnding: prev ? (prev.content || '').slice(-800) : '',
-      target_words: project.target_words || 2500,
+      target_words: project.target_words || 2500, checks: checkPromptBlock(project, num),
     });
     return chatStream({ kind: 'chapter', messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }], onDelta: s => sendSse('delta', { text: s }), signal });
+  },
+
+  async chapterBatch(projectId, start, count, signal) {
+    // 一次生成连续N章：整体注入10章细纲/账本/时间线/伏笔/人物状态，逐章调用携带前文摘要与账本状态
+    const project = loadProject(projectId);
+    const nums = Array.from({length: count}, (_, i) => start + i);
+    const chapters = nums.map(n => project.chapters.find(c => c.num === n));
+    const missing = nums.filter((n, i) => !chapters[i]);
+    if (missing.length) throw new Error('章节不存在: ' + missing.join(','));
+    const thin = chapters.filter(c => planText(c.plan).replace(/\s/g,'').length < PLAN_MIN_CHARS).map(c => c.num);
+    if (thin.length) throw new Error(`第${thin.join('、')}章细纲不足${PLAN_MIN_CHARS}字，已拦截批量生成。先补细纲或一键批量生成细纲草稿。`);
+    const batchOutline = chapters.map(c => `第${c.num}章 ${c.title}：${JSON.stringify(c.plan||{})}`).join('\n');
+    let rolling = ''; // 前文摘要+账本状态滚动携带，防上下文丢失
+    const prev0 = project.chapters.find(c => c.num === start - 1);
+    if (prev0?.content) rolling = `起始章前文结尾：${prev0.content.slice(-800)}`;
+    const done = [];
+    for (const num of nums) {
+      const cur = loadProject(projectId);
+      const ch = cur.chapters.find(c => c.num === num);
+      const style = cur.style || {};
+      const sys = renderPrompt('chapter_system', { genre: cur.genre, style_features: style.features || '（无特殊要求）', style_authors: style.authors || '（无）' });
+      const usr = [
+        `【批量连贯生成】本次连续生成第${start}–${start+count-1}章，现在写第${num}章。必须与前后章衔接：上章结尾钩子接本章开头、数值按账本连续结算、故事时间连续推进、伏笔按计划回收。`,
+        `【本批${count}章细纲全览】\n${batchOutline}`,
+        `【设定集摘要】\n${settingSummary(cur)}`,
+        `【人物状态/伏笔/时间线】\n${JSON.stringify(cur.state||{})}`,
+        `【前文滚动摘要与账本状态】\n${rolling || '（无）'}`,
+        `【本章细纲】第${num}章 ${ch.title}\n${JSON.stringify(ch.plan||{}, null, 2)}`,
+        checkPromptBlock(cur, num),
+        `请写出第${num}章正文，约${cur.target_words||2500}字。只输出正文。`,
+      ].join('\n\n');
+      sendSse('batch', { num, start, count, phase: 'writing' });
+      const full = await chatStream({ kind: 'chapter', messages: [{role:'system',content:sys},{role:'user',content:usr}], onDelta: t => sendSse('delta', { text: t, num }), signal });
+      upsertChapter(projectId, num, { content: full, status: 'draft' });
+      const numsExtracted = extractNumbers(full);
+      rolling += `\n第${num}章《${ch.title}》结尾：${full.slice(-500)}\n本章数值变动：${JSON.stringify(numsExtracted)}`;
+      if (rolling.length > 6000) rolling = rolling.slice(-6000);
+      done.push(num);
+      sendSse('batch', { num, start, count, phase: 'done' });
+    }
+    updateProject(projectId, { status: 'chapter' });
+    const pr = loadProject(projectId);
+    pr.check = checkProject(pr, null);
+    pr.batchReport = { start, count, generated: done, issues: pr.check.issues, charStats: pr.check.charStats };
+    return pr;
   },
   async updateState(project, num, content, signal) {
     const out = await chatStream({ kind: 'setting', messages: [
@@ -416,11 +646,62 @@ const server = http.createServer(async (req, res) => {
         const b = await readBody(req); if (!Number.isInteger(b.num)) return json(res, 400, { error: 'num 必须是整数' });
         upsertChapter(id, b.num, b); return json(res, 200, loadProject(id));
       }
+      if (action === 'check' && req.method === 'POST') {
+        const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
+        const b = await readBody(req);
+        return json(res, 200, checkProject(project, b.num ? Number(b.num) : null));
+      }
       if (action.startsWith('gen/') && req.method === 'POST') {
         const kind = action.slice(4);
         const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
         const b = await readBody(req);
         const ac = new AbortController(); req.on('close', () => { if (!res.writableEnded) ac.abort(); });
+        if (kind === 'plans_batch') {
+          const empty = project.chapters.filter(c => planText(c.plan).replace(/\s/g,'').length < PLAN_MIN_CHARS && !(c.content||'').trim());
+          const done = [];
+          for (const c of empty.slice(0, Number(b.limit) || 30)) {
+            const full = await GEN.chapterPlan(loadProject(id), c.num, ac.signal);
+            const plan = parseJsonLoose(full);
+            upsertChapter(id, c.num, { plan, title: plan.title || c.title, status: 'planned' });
+            done.push(c.num);
+          }
+          return json(res, 200, { ok: true, filled: done, project: loadProject(id) });
+        }
+        if (kind === 'chapter' && !b.force) {
+          const ch = project.chapters.find(c => c.num === Number(b.num));
+          if (ch && planText(ch.plan).replace(/\s/g,'').length < PLAN_MIN_CHARS)
+            return json(res, 400, { error: `第${ch.num}章细纲不足${PLAN_MIN_CHARS}字，已拦截生成正文。请先补细纲，或在大纲关一键批量生成细纲草稿。` });
+        }
+        if (kind === 'rewrite_paragraphs') {
+          const num = Number(b.num);
+          const ch = project.chapters.find(c => c.num === num);
+          if (!ch) return json(res, 400, { error: '章节不存在' });
+          const report = checkProject(project, num);
+          const problems = report.issues.filter(i => i.paragraph && (i.level==='error'||i.level==='warn'));
+          if (!problems.length) return json(res, 200, { ok:true, message:'无定位到段落的问题，无需重写', check:report });
+          const paras = (ch.content||'').split(/\n+/);
+          const style = project.style || {};
+          for (const prob of [...new Map(problems.map(p=>[p.paragraph,p])).values()]) {
+            const idx = prob.paragraph - 1;
+            // 段落序号按非空段计，映射回原文行
+            const nonEmpty = paras.map((t,i)=>[t,i]).filter(([t])=>t.trim().length>=12);
+            const target = nonEmpty[idx]; if (!target) continue;
+            const usr = `重写下面这段小说正文，解决检查问题：${prob.msg}。建议：${prob.suggest||'换句式与细节'}。保持情节信息与人物不变，不出现禁用句式：${bannedList(project).join('、')}。只输出重写后的段落。\n\n原段落：${target[0]}`;
+            const out = await chatStream({ kind:'chapter', messages:[{role:'system',content:renderPrompt('chapter_system',{genre:project.genre,style_features:style.features||'',style_authors:style.authors||''})},{role:'user',content:usr}], onDelta:()=>{}, signal:ac.signal });
+            paras[target[1]] = out.trim();
+          }
+          upsertChapter(id, num, { content: paras.join('\n\n'), status:'draft' });
+          const pr = loadProject(id); pr.check = checkProject(pr, num);
+          return json(res, 200, pr);
+        }
+        if (kind === 'chapter_batch') {
+          const start = Number(b.start) || Number(b.num) || 1;
+          const count = Math.min(20, Math.max(1, Number(b.count) || 10));
+          sendSse('start', { projectId: id, kind, num: start });
+          let pr; try { pr = await GEN.chapterBatch(id, start, count, ac.signal); } catch(e){ if(/细纲不足|章节不存在/.test(e.message)) return json(res,400,{error:e.message}); throw e; }
+          sendSse('done', { kind, num: start });
+          return json(res, 200, pr);
+        }
         if (kind === 'ideas') return json(res, 200, await GEN.ideas(project));
         if (kind === 'style') {
           const st = b.mode === 'sample' ? await GEN.styleFromSample(project, String(b.sample || ''), ac.signal) : await GEN.styleFromAuthor(project, String(b.authors || ''), ac.signal);
@@ -457,7 +738,8 @@ const server = http.createServer(async (req, res) => {
           upsertChapter(id, Number(b.num), { content, status: 'draft' });
           updateProject(id, { status: 'chapter' });
           sendSse('done', { kind, num: b.num });
-          return json(res, 200, loadProject(id));
+          const pr = loadProject(id); pr.check = checkProject(pr, Number(b.num));
+          return json(res, 200, pr);
         }
       }
       if (action === 'confirm' && req.method === 'POST') {

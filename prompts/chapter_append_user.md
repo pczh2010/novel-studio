@@ -24,3 +24,5 @@
 {{existing}}
 
 续写约 {{remaining_words}} 字。只输出续写的正文，不要重复已有内容，不要任何说明。
+
+{{checks}}

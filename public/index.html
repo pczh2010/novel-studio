@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 小说创作台</title>
-<link rel="stylesheet" href="/style.css?v=20261230b">
+<link rel="stylesheet" href="/style.css?v=20261231-check">
 </head>
 <body>
 <div id="app" class="list-mode">
@@ -126,6 +126,7 @@
           <h2>分卷大纲</h2>
           <div class="actions" style="margin:0 0 10px">
             <button class="primary" id="btnGenOutline">生成分卷大纲 + 前 30 章细纲</button>
+            <button id="btnBatchPlans">一键补齐空细纲草稿</button>
             <span class="hint">需要先有设定集</span>
           </div>
           <div id="volumeList"></div>
@@ -146,11 +147,16 @@
             <span class="spacer"></span>
             <button id="btnGenPlan">生成细纲</button>
             <button class="primary" id="btnGenChapter">生成本章</button>
+            <button id="btnBatch10">一次生成10章</button>
+            <button id="btnCheck">质量检查</button>
+            <button id="btnRewriteParas">一键重写问题段落</button>
             <button id="btnConfirm" class="small">确认本章 →</button>
           </div>
           <div class="field"><div class="label">细纲：核心事件</div><textarea id="chCore" style="min-height:50px"></textarea></div>
           <div class="field"><div class="label">细纲：冲突</div><textarea id="chConflict" style="min-height:50px"></textarea></div>
           <div class="field"><div class="label">细纲：结尾钩子</div><textarea id="chHook" style="min-height:50px"></textarea></div>
+          <div class="field"><div class="label">细纲：主角主动选择</div><input type="text" id="chActive" placeholder="本章主角主动做的选择（试探/拒绝/坦白…）"></div>
+          <div class="row"><div class="field" style="flex:1"><div class="label">故事内时间</div><input type="text" id="chStoryTime" placeholder="如：第二天上午"></div><div class="field" style="flex:1"><div class="label">倒计时</div><input type="text" id="chCountdown" placeholder="如：19:43"></div></div>
           <div class="label">正文 <span id="chWords" class="muted"></span></div>
           <textarea id="chContent" placeholder="点击「生成本章」开始写作，或直接在这里手写…"></textarea>
           <div class="stream-box hidden" id="streamBox"></div>
@@ -160,6 +166,7 @@
             <button id="btnAppend">续写</button>
             <span class="hint" id="chapterHint"></span>
           </div>
+          <div class="label" style="margin-top:14px">质量检查报告（数值/细纲/出场/主动性/套话/时间线/伏笔/一致性/连贯/重复）</div><div id="checkResult" class="muted">点「质量检查」运行；生成正文后自动检查。</div>
           <div class="label" style="margin-top:14px">本章细纲预览</div>
           <div class="muted" id="chPlanPreview"></div>
         </div>
@@ -173,7 +180,7 @@
             </div>
             <div>
               <div class="label">伏笔清单</div>
-              <table class="state-table"><thead><tr><th>描述</th><th>埋设章</th><th>回收章</th><th></th></tr></thead><tbody id="stateFore"></tbody></table>
+              <table class="state-table"><thead><tr><th>描述</th><th>埋设章</th><th>计划回收章</th><th></th></tr></thead><tbody id="stateFore"></tbody></table>
               <button class="small" id="btnAddFore">+ 伏笔</button>
               <div class="label" style="margin-top:12px">时间线</div>
               <table class="state-table"><thead><tr><th>章</th><th>时间</th><th>事件</th><th></th></tr></thead><tbody id="stateTime"></tbody></table>
@@ -202,6 +209,6 @@
 <div id="modalRoot"></div>
 <div class="toast-wrap" id="toastRoot"></div>
 
-<script src="/app.js?v=20261230-exportall"></script>
+<script src="/app.js?v=20261231-check"></script>
 </body>
 </html>

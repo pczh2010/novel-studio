@@ -129,6 +129,7 @@ $('#btnGenIdeas').onclick = async () => {
 const SETTING_FIELDS = [
   ['world', '背景世界'], ['factions', '地图与势力'], ['powerSystem', '力量体系'],
   ['mainConflict', '主线冲突'], ['pacing', '爽点节奏规划'],
+  ['ledger', '数值账本（换算规则，一行一条，如：好感增量 -> 爱意采集 x1）'], ['bannedPhrases', '禁用句式黑名单（一行一条，留空用预置套话表）'],
 ];
 function renderSetting() {
   const s = project.settings || {};
@@ -147,7 +148,7 @@ function renderSetting() {
   const cards = $('#charCards', wrap);
   (s.characters || []).forEach((c, i) => cards.appendChild(charCard(c, i)));
   $('.regen', wrap).onclick = () => regenSettingItem('characters');
-  $('#btnAddCharCard', wrap).onclick = () => { const arr = [...(project.settings.characters || []), { name: '', role: '', personality: '', motivation: '', relations: '', arc: '' }]; project.settings.characters = arr; renderSetting(); };
+  $('#btnAddCharCard', wrap).onclick = () => { const arr = [...(project.settings.characters || []), { name: '', role: '', personality: '', motivation: '', relations: '', arc: '', scenePlan: '' }]; project.settings.characters = arr; renderSetting(); };
   $('#settingLockBadge').classList.toggle('hidden', !project.stageLocks?.setting);
   $('#btnLockSetting').textContent = project.stageLocks?.setting ? '解除锁定' : '锁定设定';
 }
@@ -157,7 +158,8 @@ function charCard(c, i) {
     <input data-k="personality" placeholder="性格（含缺陷）" value="${esc(c.personality)}" style="margin-top:6px">
     <input data-k="motivation" placeholder="核心动机" value="${esc(c.motivation)}" style="margin-top:6px">
     <input data-k="relations" placeholder="与其他人物的关系" value="${esc(c.relations)}" style="margin-top:6px">
-    <input data-k="arc" placeholder="人物成长弧线" value="${esc(c.arc)}" style="margin-top:6px">`;
+    <input data-k="arc" placeholder="人物成长弧线" value="${esc(c.arc)}" style="margin-top:6px">
+    <input data-k="scenePlan" placeholder="实景戏计划（如：第9章疗养院探望实景）" value="${esc(c.scenePlan)}" style="margin-top:6px">`;
   $$('input', d).forEach(inp => inp.oninput = () => { project.settings.characters[i][inp.dataset.k] = inp.value; dirty['setting.characters'] = true; });
   $('.del', d).onclick = () => { project.settings.characters.splice(i, 1); renderSetting(); };
   return d;
@@ -208,11 +210,16 @@ function renderOutline() {
   if (!project.chapters.length) { pl.innerHTML = '<p class="muted">尚未生成细纲。</p>'; return; }
   project.chapters.forEach(c => {
     const row = document.createElement('div'); row.className = 'chapter-item';
-    row.innerHTML = `<span class="num">${c.num}</span><span class="t">${esc(c.title || '（未命名）')}</span><span class="st ${c.status}">${{ planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status}</span>`;
+    const planLen=[c.plan?.core,c.plan?.conflict,c.plan?.hook].filter(Boolean).join('').replace(/\s/g,'').length; row.innerHTML = `<span class="num">${c.num}</span><span class="t">${esc(c.title || '（未命名）')}${planLen<60?' <b style="color:#c0392b">细纲不足</b>':''}</span><span class="st ${c.status}">${{ planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status}</span>`;
     row.onclick = () => { stage = 'chapter'; currentNum = c.num; renderStageBar(); renderChapter(c.num); };
     pl.appendChild(row);
   });
 }
+$('#btnBatchPlans') && ($('#btnBatchPlans').onclick = async () => {
+  const btn = $('#btnBatchPlans'); btn.disabled = true; btn.textContent = '批量补细纲中…';
+  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/plans_batch', {}); project = r.project; renderOutline(); renderChapterList(); toast('已补细纲草稿：第' + (r.filled.join('、') || '无')); }
+  catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '一键补齐空细纲草稿'; }
+});
 $('#btnGenOutline').onclick = async () => {
   if (!project.settings || !Object.keys(project.settings).length) return toast('请先生成设定集', true);
   const btn = $('#btnGenOutline'); btn.disabled = true; btn.textContent = '生成中…';
@@ -236,6 +243,7 @@ function renderChapter(num) {
   $('#chapterEditor').classList.remove('hidden');
   $('#chNum').textContent = '第 ' + c.num + ' 章'; $('#chTitle').value = c.title || '';
   $('#chCore').value = c.plan?.core || ''; $('#chConflict').value = c.plan?.conflict || ''; $('#chHook').value = c.plan?.hook || '';
+  if($('#chActive')){$('#chActive').value=c.plan?.activeChoice||'';$('#chStoryTime').value=c.plan?.storyTime||'';$('#chCountdown').value=c.plan?.countdown||'';}
   $('#chContent').value = c.content || ''; $('#chWords').textContent = countWords(c.content) + ' 字';
   $('#chStatus').textContent = { planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status;
   $('#chStatus').className = 'badge ' + (c.status === 'confirmed' ? 'ok' : c.status === 'draft' ? 'warn' : '');
@@ -248,7 +256,7 @@ $('#chTitle').oninput = $('#chContent').oninput = () => { dirty.chapter = true; 
 ['#chCore', '#chConflict', '#chHook'].forEach(sel => $(sel).oninput = () => { dirty.chapter = true; });
 $('#btnSaveChapter').onclick = async () => {
   if (!currentNum) return;
-  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value }, content: $('#chContent').value };
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(project.chapters.find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
   project = await api('PUT', '/api/projects/' + project.id + '/chapters', body); dirty.chapter = false; renderChapter(currentNum); renderChapterList(); toast('已保存');
 };
 $('#btnGenPlan').onclick = async () => {
@@ -277,7 +285,7 @@ async function generateChapter(mode) {
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成本章'; $('#streamBox').classList.add('hidden'); }
 }
 async function saveChapterSilent() {
-  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value }, content: $('#chContent').value };
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(project.chapters.find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
   project = await api('PUT', '/api/projects/' + project.id + '/chapters', body); dirty.chapter = false;
 }
 $('#btnConfirm').onclick = async () => {
@@ -292,6 +300,33 @@ $('#btnConfirm').onclick = async () => {
     if (next) { currentNum = next.num; renderChapter(currentNum); }
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 };
+
+// ---------- 质量检查 / 批量生成 ----------
+function renderCheck(r){
+  const box=$('#checkResult'); if(!box) return;
+  if(!r || !r.issues?.length){ box.innerHTML='<b style="color:green">✓ 检查通过，无问题</b>'; return; }
+  const icon={error:'🔴',warn:'🟡',info:'ℹ️'}; const head=r.summary?`<div style="margin-bottom:6px"><b>结论：${esc(r.summary.verdict)}</b>（错误${r.summary.error} 警告${r.summary.warn} 提示${r.summary.info}）</div>`:'';
+  box.innerHTML = head + r.issues.map(i=>`<div style="margin:4px 0">${icon[i.level]||''} <b>${esc(i.type)}</b> ${esc(i.msg)}${i.suggest?' <span class="muted">建议：'+esc(i.suggest)+'</span>':''}</div>`).join('')
+    + (r.charStats? '<div class="muted" style="margin-top:8px">出场统计：'+r.charStats.map(s=>`${esc(s.name)} 提及${s.mentions}次/最后实景第${s.lastScene||'—'}章`).join('；')+'</div>':'');
+}
+$('#btnCheck') && ($('#btnCheck').onclick = async () => {
+  try { await saveChapterSilent(); renderCheck(await api('POST','/api/projects/'+project.id+'/check',{})); toast('检查完成'); }
+  catch(e){ toast(e.message,true); }
+});
+$('#btnBatch10') && ($('#btnBatch10').onclick = async () => {
+  if(!currentNum) return;
+  const btn=$('#btnBatch10'); btn.disabled=true; btn.textContent='批量生成10章中…';
+  try { await saveChapterSilent(); project = await api('POST','/api/projects/'+project.id+'/gen/chapter_batch',{start:currentNum,count:10});
+    renderChapter(currentNum); renderChapterList(); renderCheck(project.check); toast('10章已生成，一致性检查报告见下方'); }
+  catch(e){ toast(e.message,true); } finally { btn.disabled=false; btn.textContent='一次生成10章'; }
+});
+
+$('#btnRewriteParas') && ($('#btnRewriteParas').onclick = async () => {
+  if(!currentNum) return; const btn=$('#btnRewriteParas'); btn.disabled=true; btn.textContent='按报告重写中…';
+  try { await saveChapterSilent(); project = await api('POST','/api/projects/'+project.id+'/gen/rewrite_paragraphs',{num:currentNum});
+    if(project.message) toast(project.message); renderChapter(currentNum); renderCheck(project.check); }
+  catch(e){ toast(e.message,true); } finally { btn.disabled=false; btn.textContent='一键重写问题段落'; }
+});
 
 // ---------- 右侧：设定摘要 / 状态 ----------
 function renderRight() {
@@ -309,7 +344,7 @@ function renderState() {
   const tb = $('#stateChars'); tb.innerHTML = '';
   st.characters.forEach((c, i) => tb.appendChild(stateRow(c, i, ['name', 'location', 'level', 'relations', 'items'], st.characters)));
   const tf = $('#stateFore'); tf.innerHTML = '';
-  st.foreshadows.forEach((f, i) => tf.appendChild(stateRow(f, i, ['desc', 'plantedChapter', 'resolveChapter'], st.foreshadows)));
+  st.foreshadows.forEach((f, i) => tf.appendChild(stateRow(f, i, ['desc', 'plantedChapter', 'planChapter'], st.foreshadows)));
   const tt = $('#stateTime'); tt.innerHTML = '';
   st.timeline.forEach((t, i) => tt.appendChild(stateRow(t, i, ['chapter', 'time', 'event'], st.timeline)));
   // 右栏精简摘要
@@ -324,7 +359,7 @@ function stateRow(obj, i, cols, arr) {
   return tr;
 }
 $('#btnAddChar').onclick = () => { project.state.characters.push({ name: '', location: '', level: '', relations: '', items: '' }); renderState(); };
-$('#btnAddFore').onclick = () => { project.state.foreshadows.push({ desc: '', plantedChapter: currentNum || 1, resolveChapter: '' }); renderState(); };
+$('#btnAddFore').onclick = () => { project.state.foreshadows.push({ desc: '', plantedChapter: currentNum || 1, planChapter: '' }); renderState(); };
 $('#btnAddTime').onclick = () => { project.state.timeline.push({ chapter: currentNum || 1, time: '', event: '' }); renderState(); };
 $('#btnSaveState').onclick = async () => { project = await api('PUT', '/api/projects/' + project.id, { state: project.state }); toast('状态已保存'); renderRight(); };
 
