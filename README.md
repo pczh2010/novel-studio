@@ -16,7 +16,7 @@
 ## 第一次使用
 
 1. 右上/左侧「设置」→ 填 OpenAI 协议接口：`base_url`、`api_key`、模型名（支持 orcarouter 等兼容接口）；可单独指定「正文模型」用于章节生成。点「测试连接」确认。
-2. 新建作品 → 填题材与梗概（可留空让 AI 给三个备选）。
+2. 新建作品 → 填题材与梗概（可留空让 AI 给三个备选）。已有完整梗概的，点首页「📥 导入梗概新建」：上传 .md/.txt（可多选合并）或粘贴文本，系统按 Markdown 标题分段解析（书名/一句话梗概/主题定调/主角与人物/地点/力量体系/文风/避坑/分卷大纲/伏笔），预览映射明细、勾选字段后确认创建。已有作品点右上「📥 导入梗概」可追加导入：只追加不覆盖，同名人物/分卷报冲突并把导入内容存入设定备注，未映射段落进「设定档案备注」。
 3. **设定关**：生成完整设定集，逐项编辑或单项重生成，满意后「锁定设定」。
 4. 可选：在「文风档案」输入作者名或粘贴样本章节，生成文风档案，写作时自动注入。
 5. **大纲关**：生成分卷大纲 + 前 30 章细纲，点击章节可改标题/事件/冲突/钩子。
@@ -73,6 +73,9 @@ novel-studio/
 | GET | `/api/projects/:id/export` | 导出正文 TXT（书名 + 已生成章节） |
 | GET | `/api/projects/:id/export-all` | 导出全部 TXT（创意 + 设定集 + 文风档案 + 大纲细纲 + 状态 + 全部正文） |
 | POST | `/api/projects/:id/gen/{ideas,setting,setting_item,outline,chapter_plan,chapter,style,state}` | 各生成环节 |
+| POST | `/api/import/preview` | 解析梗概文本，返回字段映射预览（不落库） |
+| POST | `/api/projects/import` | 用导入草稿新建作品 |
+| POST | `/api/projects/:id/import` | 导入追加到已有作品（不覆盖，返回冲突报告） |
 | GET/POST | `/api/settings` | 读取 / 保存模型配置 |
 | POST | `/api/test` | 测试模型连接 |
 | GET | `/api/events` | SSE，流式输出正文 |
