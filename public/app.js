@@ -1,0 +1,344 @@
+/* AI 小说创作台 · 前端逻辑 */
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const api = async (method, url, body) => {
+  const r = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `${r.status}`);
+  return j;
+};
+function toast(msg, err) {
+  const d = document.createElement('div'); d.className = 'toast' + (err ? ' err' : ''); d.textContent = msg;
+  $('#toastRoot').appendChild(d); setTimeout(() => d.remove(), err ? 5000 : 2500);
+}
+function modal(title, bodyHtml, buttons) {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal"><h2>${esc(title)}</h2><div class="modal-body">${bodyHtml}</div><div class="actions"></div></div>`;
+  const act = $('.actions', bg);
+  const close = () => bg.remove();
+  (buttons || [{ label: '关闭' }]).forEach(b => { const btn = document.createElement('button'); btn.textContent = b.label; if (b.primary) btn.className = 'primary'; btn.onclick = () => (b.onClick ? b.onClick(bg, close) : close()); act.appendChild(btn); });
+  bg.addEventListener('click', e => { if (e.target === bg) close(); });
+  $('#modalRoot').appendChild(bg); return { el: bg, close };
+}
+
+// ---------- 全局状态 ----------
+let project = null;
+let stage = 'idea';
+let currentNum = null;
+let streaming = false;
+let dirty = {};
+
+// ---------- 视图切换 ----------
+function showView(name) {
+  $('#app').classList.toggle('list-mode', name === 'projects' || name === 'settings');
+  $('#app').classList.toggle('settings-mode', false);
+  ['viewProjects', 'viewSettings', 'viewProject'].forEach(v => $('#' + v).classList.toggle('hidden', v !== 'view' + name.replace(/^\w/, c => c.toUpperCase())));
+  $('#right').classList.toggle('hidden', name !== 'project');
+  $('#chapterList').classList.toggle('hidden', name !== 'project');
+  $('#navProjects').classList.toggle('active', name !== 'settings');
+  $('#navSettings').classList.toggle('active', name === 'settings');
+}
+$('#navProjects').onclick = () => { loadProjects(); showView('projects'); };
+$('#navSettings').onclick = async () => { const s = await api('GET', '/api/settings'); $('#setBaseUrl').value = s.baseUrl || ''; $('#setApiKey').value = s.apiKey || ''; $('#setModel').value = s.model || ''; $('#setChapterModel').value = s.chapterModel || ''; $('#setTemp').value = s.temperature ?? 0.8; $('#testResult').textContent = ''; showView('settings'); };
+$('#btnBack').onclick = () => { loadProjects(); showView('projects'); };
+
+// ---------- SSE 流式 ----------
+const es = new EventSource('/api/events');
+es.onopen = () => { $('#connStatus').textContent = '● 已连接'; };
+es.onerror = () => { $('#connStatus').textContent = '○ 重连中'; };
+es.addEventListener('start', e => { const d = JSON.parse(e.data); $('#streamBox').classList.remove('hidden'); $('#streamBox').textContent = ''; });
+es.addEventListener('delta', e => { const d = JSON.parse(e.data); $('#streamBox').textContent += d.text; $('#streamBox').scrollTop = $('#streamBox').scrollHeight; });
+es.addEventListener('done', e => { $('#streamBox').classList.add('hidden'); });
+es.addEventListener('warn', e => toast(JSON.parse(e.data).message, true));
+
+// ---------- 项目列表 ----------
+async function loadProjects() {
+  const list = await api('GET', '/api/projects');
+  const root = $('#projectList'); root.innerHTML = '';
+  if (!list.length) { root.innerHTML = '<p class="muted">还没有作品，点上方「新建作品」开始。</p>'; return; }
+  for (const p of list) {
+    const card = document.createElement('div'); card.className = 'project-card';
+    card.innerHTML = `<h3>${esc(p.title)}</h3><div class="meta">${esc(p.genre || '未设题材')} · ${p.done}/${''} 章已确认 · ${p.words} 字 · ${esc((p.updated_at || '').slice(0, 16).replace('T', ' '))}</div>
+      <div class="actions"><button class="primary small">打开</button><button class="small danger">删除</button></div>`;
+    const [openBtn, delBtn] = $$('button', card);
+    openBtn.onclick = () => openProject(p.id);
+    delBtn.onclick = async () => { modal('删除作品', `确定删除《${esc(p.title)}》？所有章节将一并删除，不可恢复。`, [{ label: '取消' }, { label: '删除', primary: true, onClick: async (bg, close) => { await api('DELETE', '/api/projects/' + p.id); close(); loadProjects(); } }]); };
+    root.appendChild(card);
+  }
+}
+$('#btnNewProject').onclick = () => modal('新建作品', `
+  <label>书名</label><input type="text" id="npTitle" placeholder="未命名作品">
+  <label>题材偏好</label><input type="text" id="npGenre" placeholder="玄幻 / 都市 / 仙侠 / 悬疑 ...">
+  <label>创意或梗概（可留空）</label><textarea id="npIdea" placeholder="一句话或一段话…"></textarea>
+  <label>每章目标字数</label><input type="number" id="npWords" value="2500" min="1000" max="6000" step="100">`,
+  [{ label: '取消' }, { label: '创建并进入', primary: true, onClick: async (bg, close) => {
+    const body = { title: $('#npTitle', bg).value.trim() || '未命名作品', genre: $('#npGenre', bg).value.trim(), idea: $('#npIdea', bg).value.trim(), target_words: Number($('#npWords', bg).value) || 2500 };
+    const p = await api('POST', '/api/projects', body); close(); openProject(p.id);
+  } }]);
+
+// ---------- 打开项目 ----------
+async function openProject(id) {
+  project = await api('GET', '/api/projects/' + id);
+  showView('project');
+  renderAll();
+}
+function renderAll() {
+  $('#projTitle').textContent = project.title;
+  $('#btnExport').onclick = () => location.href = '/api/projects/' + project.id + '/export';
+  renderStageBar(); renderIdea(); renderSetting(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
+  if (currentNum && !project.chapters.find(c => c.num === currentNum)) currentNum = null;
+  if (!currentNum && project.chapters.length) currentNum = project.chapters[0].num;
+  if (currentNum) renderChapter(currentNum); else { $('#chapterEditor').classList.add('hidden'); }
+  if (stage === 'chapter' && !project.chapters.length) { /* 留空 */ }
+}
+function renderStageBar() {
+  $$('#stageBar button').forEach(b => { const s = b.dataset.stage; b.classList.toggle('active', s === stage); const order = ['idea', 'setting', 'outline', 'chapter']; const po = ['idea', 'setting', 'outline', 'chapter'].indexOf(project.status); b.classList.toggle('done', order.indexOf(s) < po); });
+  $$('.stage').forEach(el => el.classList.toggle('hidden', el.id !== 'stage-' + stage));
+  if (stage === 'chapter') { $('#chapterEditor').classList.toggle('hidden', !currentNum); }
+}
+$$('#stageBar button').forEach(b => b.onclick = () => { stage = b.dataset.stage; renderStageBar(); if (stage === 'chapter' && !currentNum && project.chapters.length) { currentNum = project.chapters[0].num; renderChapter(currentNum); } });
+
+// ---------- 创意关 ----------
+function renderIdea() {
+  $('#ideaGenre').value = project.genre || ''; $('#ideaText').value = project.idea || ''; $('#ideaWords').value = project.target_words || 2500;
+  $('#ideaCards').innerHTML = '';
+}
+$('#btnSaveIdea').onclick = async () => {
+  project = await api('PUT', '/api/projects/' + project.id, { genre: $('#ideaGenre').value.trim(), idea: $('#ideaText').value.trim(), target_words: Number($('#ideaWords').value) || 2500 });
+  toast('已保存');
+};
+$('#btnGenIdeas').onclick = async () => {
+  const btn = $('#btnGenIdeas'); btn.disabled = true; btn.textContent = '生成中…';
+  try {
+    project = await api('PUT', '/api/projects/' + project.id, { genre: $('#ideaGenre').value.trim(), idea: $('#ideaText').value.trim(), target_words: Number($('#ideaWords').value) || 2500 });
+    const list = await api('POST', '/api/projects/' + project.id + '/gen/ideas', {});
+    const root = $('#ideaCards'); root.innerHTML = '<div class="label" style="margin-top:14px">AI 给出的三个创意（点击选用）</div>';
+    list.forEach(it => {
+      const d = document.createElement('div'); d.className = 'idea-card';
+      d.innerHTML = `<b>${esc(it.title)}</b><div class="muted" style="font-size:13px">${esc(it.summary)}</div>`;
+      d.onclick = () => { $('#ideaText').value = (it.title ? it.title + '：' : '') + it.summary; toast('已填入，可继续编辑后保存'); };
+      root.appendChild(d);
+    });
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '让 AI 给三个创意'; }
+};
+
+// ---------- 设定关 ----------
+const SETTING_FIELDS = [
+  ['world', '背景世界'], ['factions', '地图与势力'], ['powerSystem', '力量体系'],
+  ['mainConflict', '主线冲突'], ['pacing', '爽点节奏规划'],
+];
+function renderSetting() {
+  const s = project.settings || {};
+  const root = $('#settingFields'); root.innerHTML = '';
+  SETTING_FIELDS.forEach(([k, label]) => {
+    const d = document.createElement('div'); d.className = 'field';
+    d.innerHTML = `<div class="label"><span>${label}</span><button class="small regen" data-key="${k}">↻ 重生成此项</button></div><textarea data-field="${k}">${esc(s[k] || '')}</textarea>`;
+    $('textarea', d).oninput = () => { dirty['setting.' + k] = true; };
+    $('.regen', d).onclick = () => regenSettingItem(k);
+    root.appendChild(d);
+  });
+  // 人物卡
+  const wrap = document.createElement('div'); wrap.className = 'field';
+  wrap.innerHTML = `<div class="label"><span>主要人物</span><button class="small regen" data-key="characters">↻ 重生成人物</button></div><div id="charCards"></div><button class="small" id="btnAddCharCard">+ 人物</button>`;
+  root.appendChild(wrap);
+  const cards = $('#charCards', wrap);
+  (s.characters || []).forEach((c, i) => cards.appendChild(charCard(c, i)));
+  $('.regen', wrap).onclick = () => regenSettingItem('characters');
+  $('#btnAddCharCard', wrap).onclick = () => { const arr = [...(project.settings.characters || []), { name: '', role: '', personality: '', motivation: '', relations: '', arc: '' }]; project.settings.characters = arr; renderSetting(); };
+  $('#settingLockBadge').classList.toggle('hidden', !project.stageLocks?.setting);
+  $('#btnLockSetting').textContent = project.stageLocks?.setting ? '解除锁定' : '锁定设定';
+}
+function charCard(c, i) {
+  const d = document.createElement('div'); d.className = 'char-card';
+  d.innerHTML = `<div class="row"><input data-k="name" placeholder="姓名" value="${esc(c.name)}" style="max-width:120px"><input data-k="role" placeholder="角色" value="${esc(c.role)}" style="max-width:120px"><span class="spacer"></span><button class="small danger del">删除</button></div>
+    <input data-k="personality" placeholder="性格（含缺陷）" value="${esc(c.personality)}" style="margin-top:6px">
+    <input data-k="motivation" placeholder="核心动机" value="${esc(c.motivation)}" style="margin-top:6px">
+    <input data-k="relations" placeholder="与其他人物的关系" value="${esc(c.relations)}" style="margin-top:6px">
+    <input data-k="arc" placeholder="人物成长弧线" value="${esc(c.arc)}" style="margin-top:6px">`;
+  $$('input', d).forEach(inp => inp.oninput = () => { project.settings.characters[i][inp.dataset.k] = inp.value; dirty['setting.characters'] = true; });
+  $('.del', d).onclick = () => { project.settings.characters.splice(i, 1); renderSetting(); };
+  return d;
+}
+async function regenSettingItem(key) {
+  const btn = $('.regen[data-key="' + key + '"]'); btn.disabled = true;
+  try {
+    const r = await api('POST', '/api/projects/' + project.id + '/gen/setting_item', { key });
+    project = await api('GET', '/api/projects/' + project.id); renderSetting(); renderRight(); toast('已重生成');
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+}
+$('#btnGenSetting').onclick = async () => {
+  const btn = $('#btnGenSetting'); btn.disabled = true; btn.textContent = '生成中…';
+  try { await api('POST', '/api/projects/' + project.id + '/gen/setting', {}); project = await api('GET', '/api/projects/' + project.id); renderSetting(); renderRight(); toast('设定集已生成'); }
+  catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成完整设定集'; }
+};
+$('#btnSaveSetting').onclick = async () => {
+  // 收集文本域
+  $$('#settingFields textarea[data-field]').forEach(t => project.settings[t.dataset.field] = t.value);
+  project = await api('PUT', '/api/projects/' + project.id, { settings: project.settings });
+  $('#settingSaved').textContent = '已保存 ' + new Date().toLocaleTimeString();
+  renderRight(); Object.keys(dirty).filter(k => k.startsWith('setting.')).forEach(k => delete dirty[k]);
+  if (project.outline?.chapters?.length) toast('设定已变更，建议检查大纲与已生成章节是否受影响', false);
+};
+$('#btnLockSetting').onclick = async () => { const v = !project.stageLocks?.setting; project = await api('PUT', '/api/projects/' + project.id, { stageLocks: { ...(project.stageLocks || {}), setting: v } }); renderSetting(); toast(v ? '设定已锁定' : '已解除锁定'); };
+
+// ---------- 文风 ----------
+function renderStyle() {
+  const st = project.style || {};
+  $('#styleResult').innerHTML = st.features ? `<div class="label">来源：${esc(st.authors || '')}</div><pre style="white-space:pre-wrap;font-family:inherit;font-size:13px">${esc(st.features)}</pre>` : '尚未生成文风档案。';
+  $('#rightStyle').innerHTML = st.features ? `<b>${esc(st.authors || '样本')}</b><div class="muted" style="font-size:12px">${esc(st.features.slice(0, 160))}…</div>` : '<div class="empty">未设置</div>';
+}
+async function genStyle(body) {
+  try { project = await api('POST', '/api/projects/' + project.id + '/gen/style', body); renderStyle(); toast('文风档案已生成'); }
+  catch (e) { toast(e.message, true); }
+}
+$('#btnStyleAuthor').onclick = () => { const a = $('#styleAuthors').value.trim(); if (!a) return toast('请输入作者名', true); genStyle({ mode: 'author', authors: a }); };
+$('#btnStyleSample').onclick = () => { const s = $('#styleSample').value.trim(); if (s.length < 200) return toast('样本太短，建议 1000 字以上', true); genStyle({ mode: 'sample', sample: s }); };
+$('#btnStyleClear').onclick = async () => { project = await api('PUT', '/api/projects/' + project.id, { style: {} }); renderStyle(); toast('已清除'); };
+
+// ---------- 大纲关 ----------
+function renderOutline() {
+  const o = project.outline || {};
+  const vl = $('#volumeList'); vl.innerHTML = '';
+  if (!(o.volumes || []).length) { vl.innerHTML = '<p class="muted">尚未生成大纲。</p>'; }
+  (o.volumes || []).forEach(v => { const d = document.createElement('div'); d.className = 'card'; d.style.border = '1px solid var(--line)'; d.style.padding = '10px'; d.style.marginBottom = '8px'; d.style.borderRadius = '8px'; d.innerHTML = `<b>第 ${v.index} 卷 ${esc(v.title)}</b><div style="font-size:13px">${esc(v.summary)}</div>`; vl.appendChild(d); });
+  const pl = $('#planList'); pl.innerHTML = '';
+  if (!project.chapters.length) { pl.innerHTML = '<p class="muted">尚未生成细纲。</p>'; return; }
+  project.chapters.forEach(c => {
+    const row = document.createElement('div'); row.className = 'chapter-item';
+    row.innerHTML = `<span class="num">${c.num}</span><span class="t">${esc(c.title || '（未命名）')}</span><span class="st ${c.status}">${{ planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status}</span>`;
+    row.onclick = () => { stage = 'chapter'; currentNum = c.num; renderStageBar(); renderChapter(c.num); };
+    pl.appendChild(row);
+  });
+}
+$('#btnGenOutline').onclick = async () => {
+  if (!project.settings || !Object.keys(project.settings).length) return toast('请先生成设定集', true);
+  const btn = $('#btnGenOutline'); btn.disabled = true; btn.textContent = '生成中…';
+  try { await api('POST', '/api/projects/' + project.id + '/gen/outline', {}); project = await api('GET', '/api/projects/' + project.id); renderOutline(); renderChapterList(); toast('大纲已生成'); }
+  catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成分卷大纲 + 前 30 章细纲'; }
+};
+
+// ---------- 章节关 ----------
+function renderChapterList() {
+  const root = $('#chapterList'); root.innerHTML = '';
+  if (!project.chapters.length) { root.innerHTML = '<p class="muted" style="padding:8px">生成大纲后出现章节</p>'; return; }
+  project.chapters.forEach(c => {
+    const d = document.createElement('div'); d.className = 'chapter-item' + (c.num === currentNum ? ' active' : '');
+    d.innerHTML = `<span class="num">${c.num}</span><span class="t">${esc(c.title || '（未命名）')}</span><span class="st ${c.status}">${{ planned: '○', draft: '✎', confirmed: '✓' }[c.status] || ''}</span>`;
+    d.onclick = () => { currentNum = c.num; stage = 'chapter'; renderStageBar(); renderChapter(c.num); };
+    root.appendChild(d);
+  });
+}
+function renderChapter(num) {
+  const c = project.chapters.find(x => x.num === num); if (!c) return;
+  $('#chapterEditor').classList.remove('hidden');
+  $('#chNum').textContent = '第 ' + c.num + ' 章'; $('#chTitle').value = c.title || '';
+  $('#chCore').value = c.plan?.core || ''; $('#chConflict').value = c.plan?.conflict || ''; $('#chHook').value = c.plan?.hook || '';
+  $('#chContent').value = c.content || ''; $('#chWords').textContent = countWords(c.content) + ' 字';
+  $('#chStatus').textContent = { planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status;
+  $('#chStatus').className = 'badge ' + (c.status === 'confirmed' ? 'ok' : c.status === 'draft' ? 'warn' : '');
+  $('#btnConfirm').disabled = c.status === 'confirmed' || !c.content;
+  $('#btnConfirm').textContent = c.status === 'confirmed' ? '✓ 已确认' : '确认本章 →';
+  renderChapterList();
+}
+const countWords = s => (s || '').replace(/\s/g, '').length;
+$('#chTitle').oninput = $('#chContent').oninput = () => { dirty.chapter = true; $('#chWords').textContent = countWords($('#chContent').value) + ' 字'; };
+['#chCore', '#chConflict', '#chHook'].forEach(sel => $(sel).oninput = () => { dirty.chapter = true; });
+$('#btnSaveChapter').onclick = async () => {
+  if (!currentNum) return;
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value }, content: $('#chContent').value };
+  project = await api('PUT', '/api/projects/' + project.id + '/chapters', body); dirty.chapter = false; renderChapter(currentNum); renderChapterList(); toast('已保存');
+};
+$('#btnGenPlan').onclick = async () => {
+  if (!currentNum) return;
+  const btn = $('#btnGenPlan'); btn.disabled = true;
+  try { project = await api('POST', '/api/projects/' + project.id + '/gen/chapter_plan', { num: currentNum }); renderChapter(currentNum); toast('细纲已生成'); }
+  catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+};
+$('#btnGenChapter').onclick = () => generateChapter('write');
+$('#btnRewrite').onclick = () => modal('重写本章', '将覆盖当前正文（细纲保留）。确定？', [{ label: '取消' }, { label: '重写', primary: true, onClick: (bg, close) => { close(); generateChapter('write'); } }]);
+$('#btnAppend').onclick = () => generateChapter('append');
+async function generateChapter(mode) {
+  if (!currentNum) return;
+  const btn = $('#btnGenChapter'); btn.disabled = true; btn.textContent = '写作中…';
+  $('#streamBox').classList.remove('hidden'); $('#streamBox').textContent = '';
+  try {
+    await saveChapterSilent();
+    if (mode === 'append') {
+      // 续写：把当前正文末尾作为上文，由后端按「续写模式」生成
+      const r = await api('POST', '/api/projects/' + project.id + '/gen/chapter', { num: currentNum, mode: 'append' });
+      project = r;
+    } else {
+      project = await api('POST', '/api/projects/' + project.id + '/gen/chapter', { num: currentNum });
+    }
+    dirty.chapter = false; renderChapter(currentNum); renderChapterList(); toast('正文已生成，请审阅后确认');
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成本章'; $('#streamBox').classList.add('hidden'); }
+}
+async function saveChapterSilent() {
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value }, content: $('#chContent').value };
+  project = await api('PUT', '/api/projects/' + project.id + '/chapters', body); dirty.chapter = false;
+}
+$('#btnConfirm').onclick = async () => {
+  if (!currentNum) return;
+  const btn = $('#btnConfirm'); btn.disabled = true;
+  try {
+    await saveChapterSilent();
+    project = await api('POST', '/api/projects/' + project.id + '/confirm', { num: currentNum });
+    renderChapter(currentNum); renderChapterList(); renderRight(); renderState(); toast('已确认，人物状态与伏笔已更新');
+    // 自动跳到下一章
+    const next = project.chapters.find(c => c.num === currentNum + 1);
+    if (next) { currentNum = next.num; renderChapter(currentNum); }
+  } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
+};
+
+// ---------- 右侧：设定摘要 / 状态 ----------
+function renderRight() {
+  const s = project.settings || {};
+  const parts = [];
+  if (s.world) parts.push(`<b>世界</b><div class="muted" style="font-size:12px">${esc(String(s.world).slice(0, 140))}…</div>`);
+  if (s.mainConflict) parts.push(`<b>主线</b><div class="muted" style="font-size:12px">${esc(String(s.mainConflict).slice(0, 140))}…</div>`);
+  $('#rightSetting').innerHTML = parts.length ? parts.join('<div style="height:6px"></div>') : '<div class="empty">尚未生成设定</div>';
+  const fs = (project.state?.foreshadows || []).map(f => `<b>${esc(f.desc)}</b> <span class="muted">埋 ${f.plantedChapter ?? '?'}${f.resolved ? ' · 已收' : ''}</span>`).join('<br>');
+  $('#rightForeshadows').innerHTML = fs || '<div class="empty">暂无</div>';
+}
+function renderState() {
+  const st = project.state || { characters: [], foreshadows: [], timeline: [] };
+  project.state = st;
+  const tb = $('#stateChars'); tb.innerHTML = '';
+  st.characters.forEach((c, i) => tb.appendChild(stateRow(c, i, ['name', 'location', 'level', 'relations', 'items'], st.characters)));
+  const tf = $('#stateFore'); tf.innerHTML = '';
+  st.foreshadows.forEach((f, i) => tf.appendChild(stateRow(f, i, ['desc', 'plantedChapter', 'resolveChapter'], st.foreshadows)));
+  const tt = $('#stateTime'); tt.innerHTML = '';
+  st.timeline.forEach((t, i) => tt.appendChild(stateRow(t, i, ['chapter', 'time', 'event'], st.timeline)));
+  // 右栏精简摘要
+  const brief = [];
+  st.characters.forEach(c => brief.push(`<b>${esc(c.name || '（未命名）')}</b> <span class="muted">${esc([c.location, c.level].filter(Boolean).join(' · '))}</span>${c.items ? `<div class="muted" style="font-size:12px">持有：${esc(c.items)}</div>` : ''}`));
+  $('#rightStateBrief').innerHTML = brief.length ? brief.join('<div style="height:6px"></div>') : '<div class="empty">确认章节后自动更新</div>';
+}
+function stateRow(obj, i, cols, arr) {
+  const tr = document.createElement('tr');
+  cols.forEach(k => { const td = document.createElement('td'); const inp = document.createElement('input'); inp.value = obj[k] ?? ''; inp.oninput = () => { obj[k] = inp.value; }; td.appendChild(inp); tr.appendChild(td); });
+  const td = document.createElement('td'); const del = document.createElement('button'); del.className = 'small danger'; del.textContent = '×'; del.onclick = () => { arr.splice(i, 1); renderState(); }; td.appendChild(del); tr.appendChild(td);
+  return tr;
+}
+$('#btnAddChar').onclick = () => { project.state.characters.push({ name: '', location: '', level: '', relations: '', items: '' }); renderState(); };
+$('#btnAddFore').onclick = () => { project.state.foreshadows.push({ desc: '', plantedChapter: currentNum || 1, resolveChapter: '' }); renderState(); };
+$('#btnAddTime').onclick = () => { project.state.timeline.push({ chapter: currentNum || 1, time: '', event: '' }); renderState(); };
+$('#btnSaveState').onclick = async () => { project = await api('PUT', '/api/projects/' + project.id, { state: project.state }); toast('状态已保存'); renderRight(); };
+
+// ---------- 设置 ----------
+$('#btnSaveSettings').onclick = async () => {
+  await api('POST', '/api/settings', { baseUrl: $('#setBaseUrl').value.trim(), apiKey: $('#setApiKey').value.trim(), model: $('#setModel').value.trim(), chapterModel: $('#setChapterModel').value.trim(), temperature: Number($('#setTemp').value) || 0.8 });
+  toast('设置已保存');
+};
+$('#btnTestSettings').onclick = async () => {
+  await $('#btnSaveSettings').onclick();
+  $('#testResult').textContent = '测试中…';
+  try { const r = await api('POST', '/api/test', {}); $('#testResult').textContent = r.ok ? '✓ 连接成功：' + r.model : '✗ ' + (r.error || ''); }
+  catch (e) { $('#testResult').textContent = '✗ ' + e.message; }
+};
+
+// ---------- 启动 ----------
+loadProjects();
+
