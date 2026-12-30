@@ -206,3 +206,20 @@ h1.page-title{font-size:21px;margin:0 0 14px;font-family:var(--serif);letter-spa
   .row{flex-wrap:wrap}
   #styleAuthors{flex:1;min-width:160px}
 }
+
+/* 梗概导入 */
+.imp-field{display:flex;gap:8px;align-items:flex-start;margin:8px 0;font-size:13.5px;color:var(--text);cursor:pointer}
+.imp-field input{margin-top:4px}
+.imp-sections{border:1px solid var(--line);border-radius:var(--radius-sm);padding:10px 12px;font-size:13px;max-height:220px;overflow:auto;background:var(--panel-soft)}
+.imp-sections div{padding:3px 0;border-bottom:1px dashed var(--line)}
+.imp-sections div:last-child{border-bottom:none}
+input[type=file]{width:100%;padding:9px 12px;border:1px dashed var(--line-strong);border-radius:var(--radius-sm);background:var(--panel-soft)}
+.modal{width:min(640px,94vw)}
+@media (max-width:1000px){
+  .state-grid>div{overflow-x:auto}
+  .state-table{min-width:520px}
+  .toolbar button{padding:6px 12px;font-size:13px}
+  .hero .primary{padding:11px 22px}
+  #btnImportNew{margin-top:10px}
+  .modal{padding:18px 16px}
+}
