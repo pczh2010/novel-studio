@@ -70,7 +70,8 @@ novel-studio/
 | GET/PUT/DELETE | `/api/projects/:id` | 读取 / 保存字段 / 删除 |
 | PUT | `/api/projects/:id/chapters` | 保存章节（按 num upsert） |
 | POST | `/api/projects/:id/confirm` | 确认章节并自动更新状态 |
-| GET | `/api/projects/:id/export` | 导出 TXT |
+| GET | `/api/projects/:id/export` | 导出正文 TXT（书名 + 已生成章节） |
+| GET | `/api/projects/:id/export-all` | 导出全部 TXT（创意 + 设定集 + 文风档案 + 大纲细纲 + 状态 + 全部正文） |
 | POST | `/api/projects/:id/gen/{ideas,setting,setting_item,outline,chapter_plan,chapter,style,state}` | 各生成环节 |
 | GET/POST | `/api/settings` | 读取 / 保存模型配置 |
 | POST | `/api/test` | 测试模型连接 |
