@@ -3,3 +3,4 @@ data/
 admin.txt
 *.bak-*
 node_modules/
+dist/
