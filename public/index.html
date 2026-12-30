@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI 小说创作台</title>
+<link rel="stylesheet" href="/style.css?v=20261230b">
+</head>
+<body>
+<div id="app" class="list-mode">
+
+  <aside id="left">
+    <div class="brand">AI 小说创作台 <span class="hint" id="connStatus"></span></div>
+    <nav>
+      <button id="navProjects" class="active">📚 作品列表</button>
+      <button id="navSettings">⚙️ 设置</button>
+    </nav>
+    <div id="chapterList" class="hidden"></div>
+  </aside>
+
+  <main id="main">
+    <!-- 作品列表 -->
+    <section id="viewProjects">
+      <div class="hero">
+        <h1>AI 小说创作台</h1>
+        <p>给一个创意，AI 补全世界观与大纲；你逐关核查修改，AI 按确认的设定逐章生成正文。设定集是唯一真相源，每章确认后自动更新人物状态与伏笔。</p>
+        <button class="primary" id="btnNewProject">+ 新建作品</button>
+      </div>
+      <div class="project-list" id="projectList"></div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="viewSettings" class="hidden">
+      <h1 class="page-title">设置</h1>
+      <div class="section">
+        <h2>模型接口（OpenAI 协议）</h2>
+        <label>接口地址 base_url</label>
+        <input type="text" id="setBaseUrl" placeholder="https://api.openai.com/v1 或 https://orcarouter.com/v1">
+        <label>API Key（只保存在本机 data/novel.db，不会上传）</label>
+        <input type="password" id="setApiKey" placeholder="sk-...">
+        <label>默认模型（设定/大纲/文风分析）</label>
+        <input type="text" id="setModel" placeholder="gpt-4o-mini / deepseek-chat ...">
+        <label>正文模型（可留空，留空则使用默认模型）</label>
+        <input type="text" id="setChapterModel" placeholder="留空 = 默认模型">
+        <label>温度 temperature（0–2，默认 0.8）</label>
+        <input type="number" id="setTemp" step="0.1" min="0" max="2">
+        <div class="actions">
+          <button class="primary" id="btnSaveSettings">保存</button>
+          <button id="btnTestSettings">测试连接</button>
+          <span class="hint" id="testResult"></span>
+        </div>
+        <p class="hint" style="margin-top:10px">提示词模板在 <code>prompts/*.md</code>，可自行修改调教文风；改完刷新页面即生效（每次生成都会重新读取文件）。</p>
+      </div>
+    </section>
+
+    <!-- 项目工作台 -->
+    <section id="viewProject" class="hidden">
+      <div class="row">
+        <button id="btnBack" class="small">← 返回列表</button>
+        <h1 class="page-title" id="projTitle"></h1>
+        <span class="spacer"></span>
+        <button id="btnExport" class="small">导出 TXT</button>
+      </div>
+      <div class="stages" id="stageBar">
+        <button data-stage="idea" class="active">1 创意</button>
+        <button data-stage="setting">2 设定</button>
+        <button data-stage="outline">3 大纲</button>
+        <button data-stage="chapter">4 章节</button>
+        <span class="hint">评论关（第二版）</span>
+      </div>
+
+      <!-- 创意关 -->
+      <div id="stage-idea" class="stage">
+        <div class="section">
+          <h2>你的创意</h2>
+          <label>题材偏好</label>
+          <input type="text" id="ideaGenre" placeholder="玄幻 / 都市 / 仙侠 / 悬疑 / 科幻 ...">
+          <label>梗概或想法（可留空，让 AI 给三个备选）</label>
+          <textarea id="ideaText" style="min-height:140px" placeholder="例如：一个外卖员获得「差评逆转系统」，每收到一个差评就能回溯十分钟……"></textarea>
+          <label>每章目标字数</label>
+          <input type="number" id="ideaWords" min="1000" max="6000" step="100">
+          <div class="actions">
+            <button class="primary" id="btnGenIdeas">让 AI 给三个创意</button>
+            <button id="btnSaveIdea">保存</button>
+          </div>
+          <div id="ideaCards"></div>
+        </div>
+      </div>
+
+      <!-- 设定关 -->
+      <div id="stage-setting" class="stage hidden">
+        <div class="section">
+          <h2>设定集 <span class="hint">唯一真相源 · 可直接编辑，每项可单独重生成</span></h2>
+          <div class="actions" style="margin:0 0 12px">
+            <button class="primary" id="btnGenSetting">生成完整设定集</button>
+            <button id="btnLockSetting">锁定设定</button>
+            <span class="badge accent hidden" id="settingLockBadge">已锁定</span>
+            <span class="hint">锁定后仍可编辑，修改会提示受影响的大纲/章节</span>
+          </div>
+          <div id="settingFields"></div>
+          <div class="actions">
+            <button class="primary" id="btnSaveSetting">保存设定</button>
+            <span class="hint" id="settingSaved"></span>
+          </div>
+        </div>
+        <div class="section">
+          <h2>文风档案 <span class="hint">模仿风格写原创，不复制原文</span></h2>
+          <div class="row">
+            <input type="text" id="styleAuthors" placeholder="作者名，如：烽火戏诸侯（可多个，用逗号分隔）">
+            <button id="btnStyleAuthor">按作者名分析</button>
+          </div>
+          <label>或粘贴样本章节（更准）</label>
+          <textarea id="styleSample" style="min-height:100px" placeholder="粘贴 1000 字以上的样本…"></textarea>
+          <div class="actions">
+            <button id="btnStyleSample">按样本分析</button>
+            <button id="btnStyleClear" class="danger small">清除档案</button>
+          </div>
+          <div id="styleResult" class="muted" style="margin-top:8px"></div>
+        </div>
+      </div>
+
+      <!-- 大纲关 -->
+      <div id="stage-outline" class="stage hidden">
+        <div class="section">
+          <h2>分卷大纲</h2>
+          <div class="actions" style="margin:0 0 10px">
+            <button class="primary" id="btnGenOutline">生成分卷大纲 + 前 30 章细纲</button>
+            <span class="hint">需要先有设定集</span>
+          </div>
+          <div id="volumeList"></div>
+        </div>
+        <div class="section">
+          <h2>章节细纲 <span class="hint">点击章节进入编辑；标题/事件/冲突/钩子均可改</span></h2>
+          <div id="planList"></div>
+        </div>
+      </div>
+
+      <!-- 章节关 -->
+      <div id="stage-chapter" class="stage hidden">
+        <div class="section" id="chapterEditor">
+          <div class="toolbar">
+            <span class="muted" id="chNum"></span>
+            <input type="text" class="title-input" id="chTitle" placeholder="章节标题">
+            <span class="badge" id="chStatus"></span>
+            <span class="spacer"></span>
+            <button id="btnGenPlan">生成细纲</button>
+            <button class="primary" id="btnGenChapter">生成本章</button>
+            <button id="btnConfirm" class="small">确认本章 →</button>
+          </div>
+          <div class="field"><div class="label">细纲：核心事件</div><textarea id="chCore" style="min-height:50px"></textarea></div>
+          <div class="field"><div class="label">细纲：冲突</div><textarea id="chConflict" style="min-height:50px"></textarea></div>
+          <div class="field"><div class="label">细纲：结尾钩子</div><textarea id="chHook" style="min-height:50px"></textarea></div>
+          <div class="label">正文 <span id="chWords" class="muted"></span></div>
+          <textarea id="chContent" placeholder="点击「生成本章」开始写作，或直接在这里手写…"></textarea>
+          <div class="stream-box hidden" id="streamBox"></div>
+          <div class="actions">
+            <button class="primary" id="btnSaveChapter">保存</button>
+            <button id="btnRewrite">重写本章</button>
+            <button id="btnAppend">续写</button>
+            <span class="hint" id="chapterHint"></span>
+          </div>
+          <div class="label" style="margin-top:14px">本章细纲预览</div>
+          <div class="muted" id="chPlanPreview"></div>
+        </div>
+        <div class="section">
+          <h2>状态追踪 <span class="hint">唯一真相源的动态部分 · 每章确认后 AI 自动更新，可手改</span></h2>
+          <div class="state-grid">
+            <div>
+              <div class="label">人物状态表</div>
+              <table class="state-table"><thead><tr><th>姓名</th><th>位置</th><th>境界/身份</th><th>关系</th><th>持有</th><th></th></tr></thead><tbody id="stateChars"></tbody></table>
+              <button class="small" id="btnAddChar">+ 人物</button>
+            </div>
+            <div>
+              <div class="label">伏笔清单</div>
+              <table class="state-table"><thead><tr><th>描述</th><th>埋设章</th><th>回收章</th><th></th></tr></thead><tbody id="stateFore"></tbody></table>
+              <button class="small" id="btnAddFore">+ 伏笔</button>
+              <div class="label" style="margin-top:12px">时间线</div>
+              <table class="state-table"><thead><tr><th>章</th><th>时间</th><th>事件</th><th></th></tr></thead><tbody id="stateTime"></tbody></table>
+              <button class="small" id="btnAddTime">+ 事件</button>
+            </div>
+          </div>
+          <div class="actions"><button class="primary small" id="btnSaveState">保存状态</button></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="right" class="hidden">
+    <h3>设定摘要</h3>
+    <div id="rightSetting" class="card"><div class="empty">尚未生成设定</div></div>
+    <h3>伏笔清单</h3>
+    <div id="rightForeshadows" class="card"><div class="empty">暂无</div></div>
+    <h3>文风</h3>
+    <div id="rightStyle" class="card"><div class="empty">未设置</div></div>
+    <h3>状态追踪 <span class="hint">可手改</span></h3>
+    <div class="muted" style="font-size:12px;margin-bottom:6px">确认章节后自动更新；完整编辑在「章节关 → 状态追踪」</div>
+    <div id="rightStateBrief"></div>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div class="toast-wrap" id="toastRoot"></div>
+
+<script src="/app.js"></script>
+</body>
+</html>
