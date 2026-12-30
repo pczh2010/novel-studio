@@ -87,6 +87,7 @@ async function openProject(id) {
 function renderAll() {
   $('#projTitle').textContent = project.title;
   $('#btnExport').onclick = () => location.href = '/api/projects/' + project.id + '/export';
+  $('#btnExportAll').onclick = () => location.href = '/api/projects/' + project.id + '/export-all';
   renderStageBar(); renderIdea(); renderSetting(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
   if (currentNum && !project.chapters.find(c => c.num === currentNum)) currentNum = null;
   if (!currentNum && project.chapters.length) currentNum = project.chapters[0].num;
