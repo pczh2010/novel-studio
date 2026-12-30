@@ -7,7 +7,7 @@ const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
 const ROOT = __dirname;
-const DATA_DIR = path.join(ROOT, 'data');
+const DATA_DIR = process.env.NOVEL_DATA_DIR || path.join(ROOT, 'data');
 const DB_PATH = process.env.NOVEL_DB || path.join(DATA_DIR, 'novel.db');
 const PORT = Number(process.env.PORT) || 5173;
 const HOST = '127.0.0.1';
