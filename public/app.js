@@ -232,7 +232,7 @@ $('#btnStyleSample').onclick = () => { const s = $('#styleSample').value.trim();
 $('#btnStyleClear').onclick = async () => { setProject(await api('PUT', '/api/projects/' + project.id, { style: {} })); renderStyle(); toast('已清除'); };
 
 // ---------- 大纲关 ----------
-function renderOutline() {
+function renderOutline() { refreshNextButtons();
   const o = project.outline || {};
   const vl = $('#volumeList'); vl.innerHTML = '';
   if (!(o.volumes || []).length) { vl.innerHTML = '<p class="muted">尚未生成大纲。</p>'; }
@@ -258,8 +258,31 @@ $('#btnGenOutline').onclick = async () => {
   catch (e) { try { setProject(await api('GET', '/api/projects/' + project.id)); renderOutline(); renderChapterList(); } catch { /* 刷新失败保留原显示 */ } toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成分卷大纲 + 前 30 章细纲'; }
 };
 
+
+// 继续生成下一批细纲（30→60→…→1000）
+function nextRange(){ const max=chaptersOf().length?Math.max(...chaptersOf().map(c=>c.num)):0; const start=max+1; return {max,start,end:Math.min(1000,start+29)}; }
+function refreshNextButtons(){
+  const {max,start,end}=nextRange();
+  const label=max>=1000?'已到第1000章':`继续生成下一批细纲（${start}–${end}章）`;
+  ['btnNextPlans','btnNextPlans2','btnNextPlans3'].forEach(id=>{ const b=document.getElementById(id); if(b){ b.textContent=label; b.disabled=max>=1000; } });
+  const hint=document.getElementById('nextPlansHint'); if(hint) hint.textContent=max?`现有${max}章，后面依次推进到1000章`:'';
+}
+async function genNextPlans(){
+  const {start,end}=nextRange(); if(start>1000) return toast('已到第1000章',true);
+  const btns=['btnNextPlans','btnNextPlans2','btnNextPlans3'].map(id=>document.getElementById(id)).filter(Boolean);
+  btns.forEach(b=>{b.disabled=true;b.textContent='生成细纲中…';});
+  try{
+    const r=await api('POST','/api/projects/'+project.id+'/gen/plans_next',{count:30});
+    setProject(r.project||await api('GET','/api/projects/'+project.id));
+    renderOutline(); renderChapterList(); refreshNextButtons();
+    currentNum=r.start||start; stage='chapter'; renderStageBar(); renderChapter(currentNum);
+    toast(r.message||`已生成第${start}–${end}章细纲`);
+  }catch(e){ toast(e.message,true); refreshNextButtons(); }
+}
+['btnNextPlans','btnNextPlans2','btnNextPlans3'].forEach(id=>{ const b=document.getElementById(id); if(b) b.onclick=genNextPlans; });
+
 // ---------- 章节关 ----------
-function renderChapterList() {
+function renderChapterList() { refreshNextButtons();
   const root = $('#chapterList'); root.innerHTML = '';
   if (!chaptersOf().length) { root.innerHTML = '<p class="muted" style="padding:8px">生成大纲后出现章节</p>'; return; }
   chaptersOf().forEach(c => {
