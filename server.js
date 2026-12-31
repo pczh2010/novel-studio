@@ -626,7 +626,7 @@ function parseSynopsis(text) {
   const sections = splitSections(raw);
   const draft = { title: '', idea: '', genre: '', target_words: 2500,
     settings: { world: '', factions: '', powerSystem: '', mainConflict: '', pacing: '', theme: '', taboos: '', ending: '', notes: '', ledger: '', bannedPhrases: '', characters: [] },
-    outline: { volumes: [] }, style: { authors: '', features: '' }, foreshadows: [], sections: [] };
+    outline: { volumes: [] }, style: { authors: '', features: '' }, foreshadows: [], sections: [], opening: '', state: { characters: [], timeline: [] }, chapterPlans: [] };
   const volSeen = new Set();
   const appendNote = (heading, body) => { draft.settings.notes += (draft.settings.notes ? '\n\n' : '') + `【${heading}】\n${body}`; };
   const appendField = (obj, key, body) => { obj[key] = obj[key] ? obj[key] + '\n\n' + body : body; };
@@ -707,6 +707,15 @@ function parseSynopsis(text) {
     else if (/节奏|爽点/.test(h)) { appendField(draft.settings, 'pacing', body); mapped = '设定·爽点节奏'; }
     else if (/数值|账本/.test(h)) { appendField(draft.settings, 'ledger', body); mapped = '设定·数值账本'; }
     else if (/禁用|套话/.test(h)) { appendField(draft.settings, 'bannedPhrases', body); mapped = '设定·禁用句式'; }
+    else if (/年代|时代背景|历史背景/.test(h)) { appendField(draft.settings, 'world', body); mapped = '设定·背景世界（年代线）'; }
+    else if (/开篇|第一章方向|开局/.test(h)) { draft.opening = body; appendField(draft.settings, 'pacing', '【开篇方向】\n' + body); mapped = '设定·爽点节奏 + 第1章细纲种子'; }
+    else if (/称呼|小秘密|独立生活|生活习惯|日常细节/.test(h)) {
+      // 归到对应人物卡：标题含人名优先，否则独立生活归主角、称呼/小秘密归非主角第一人
+      const chars = draft.settings.characters;
+      const target = chars.find(c => c.name && h.includes(c.name)) || (/独立生活/.test(h) ? chars[0] : chars.find(c => c.role !== '主角') || chars[0]);
+      if (target) { target.personality = (target.personality ? target.personality + '\n\n' : '') + `【${h}】\n` + body; mapped = `人物卡·${target.name}`; }
+      else { appendNote(h, body); }
+    }
     else if (h && body) {
       // 像「三花娘娘（大猫）」这类具名小节认作人物卡；其余进备注
       const nameM = h.match(/^([^\s（(]{2,8})[（(]/);
@@ -724,9 +733,166 @@ function parseSynopsis(text) {
   draft.outline.volumes.forEach((v, i) => v.index = i + 1);
   if (!draft.idea && draft.settings.theme) { draft.idea = draft.settings.theme.split('\n')[0].replace(/^[-*]\s*/, ''); draft.ideaFallback = true; }
   const all = raw;
-  draft.genre = /日常|治愈/.test(all) && /修仙|成仙/.test(all) ? '都市日常·治愈仙侠' : /玄幻/.test(all) ? '玄幻' : /都市/.test(all) ? '都市' : /仙侠|修仙/.test(all) ? '仙侠' : /悬疑/.test(all) ? '悬疑' : '';
+  draft.genre = /日常|治愈/.test(all) && /修仙|成仙/.test(all) ? '都市日常·治愈仙侠' : /玄幻/.test(all) ? '玄幻' : /都市/.test(all) ? '都市' : /仙侠|修仙/.test(all) ? '仙侠' : /悬疑/.test(all) ? '悬疑' : '日常';
+  fillImportDraft(draft, raw);
   return draft;
 }
+// ---------- 导入补全：梗概有的落格子，没有的给合理默认值并标注待确认，不留空 ----------
+const AUTO = '【导入自动补全·待确认】';
+function pickLines(raw, keywords, max = 6) {
+  const out = [];
+  for (const line of String(raw).split('\n')) {
+    const t = cleanMd(line.replace(/^[-*\d.、\s]+/, ''));
+    if (t.length < 8 || t.length > 220) continue;
+    if (keywords.some(k => t.includes(k)) && !out.includes(t)) out.push(t);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+function fillImportDraft(draft, raw) {
+  const st = draft.settings;
+  const hero = st.characters[0]?.name || '主角';
+  // 背景世界
+  if (!st.world) {
+    const bits = pickLines(raw, ['出生于', '年代', '现代社会', '乡下', '城市'], 4);
+    st.world = AUTO + '\n' + (bits.length ? bits.join('\n') : `故事发生在现代社会，围绕${hero}的日常生活展开；大事件只落到小日子上，不喧宾夺主。`) +
+      (st.factions ? '\n\n【主要地点】\n' + st.factions.split('\n').filter(l => l.trim()).slice(0, 6).join('\n') : '');
+  }
+  // 主线冲突
+  if (!st.mainConflict) {
+    const bits = pickLines(raw, ['起伏', '挫折', '创业失败', '失业', '低谷', '冲突', '预案'], 6);
+    st.mainConflict = AUTO + '\n' + (bits.length ? bits.join('\n') :
+      `${hero}没有惊天动地的敌人，主线冲突是人生本身的起伏：求学、谋生、创业、家人年迈、时代变化。低谷有托底、平安渡过，付出有回响。`);
+  }
+  // 爽点节奏
+  if (!st.pacing) {
+    const bits = pickLines(raw, ['爽点', '每章', '小高潮', '小事件', '日常单元', '钩子', '余味'], 6);
+    st.pacing = AUTO + '\n' + (bits.length ? bits.join('\n') :
+      '日常单元剧：一章一件小事，小事件、小冲突、小收获，结尾留一点余味；大起伏按卷分布，低谷不超过一卷就好转。');
+  } else if (!/每章|小高潮|节奏/.test(st.pacing)) {
+    const bits = pickLines(raw, ['爽点', '每章', '小高潮', '小事件'], 4);
+    if (bits.length) st.pacing += '\n\n' + bits.join('\n');
+  }
+  // 结尾定调
+  if (!st.ending) {
+    const bits = pickLines(raw, ['结局', '结尾', '美满', '平安顺遂'], 4);
+    st.ending = AUTO + '\n' + (bits.length ? bits.join('\n') : '结局美满，主角平安顺遂，可以平庸但一定要平安。');
+  }
+  // 力量体系
+  if (!st.powerSystem) st.powerSystem = AUTO + '\n无超自然力量体系（或梗概未提及）；如有金手指/系统，在此补明规则与代价，生成时严格按此执行。';
+  // 地图与势力
+  if (!st.factions) {
+    const bits = pickLines(raw, ['乡下', '城市', '学校', '大学', '定居', '老家'], 5);
+    st.factions = AUTO + '\n' + (bits.length ? bits.join('\n') : '主要地点待确认：老家、求学地、谋生地、定居地各一圈人，日常有人气。');
+  }
+  // 数值账本：无数值系统也要明说，不能留空
+  if (!st.ledger) {
+    const bits = pickLines(raw, ['好感', '数值', '进度条', '积分', '采集'], 4);
+    st.ledger = bits.length ? AUTO + '\n' + bits.join('\n') + '\n（换算规则请按「来源 -> 目标 x倍率」一行一条补明）'
+      : '无数值系统：本书不设好感/积分/进度条等数值结算，生成时不要自创数值面板。';
+  }
+  // 禁用句式：预置套话表直接落格子
+  if (!st.bannedPhrases) st.bannedPhrases = DEFAULT_BANNED.join('\n');
+  if (!st.taboos) {
+    const bits = pickLines(raw, ['不写', '不要', '禁止', '不虐', '避坑'], 5);
+    st.taboos = AUTO + '\n' + (bits.length ? bits.join('\n') : '不虐主、不写生离死别煽情、不靠金手指作弊；涉未成年人与违法赚钱一律不写。');
+  }
+  if (!st.theme) st.theme = AUTO + '\n结局美满、平安顺遂，付出有回响，相伴有反馈。';
+  if (!st.notes) st.notes = AUTO + '导入时无未映射内容；后续灵感与待确认事项记在这里。';
+  // 文风
+  if (!draft.style.features) {
+    draft.style.features = AUTO + '\n平淡叙事、温润幽默，语言干净，笑点来自反差和细节；章节短小，一章一件小事，结尾留余味。只学风格不抄原文。';
+    if (!draft.style.authors) draft.style.authors = '（待确认）';
+  }
+  // 人物卡子字段 + 群像卡
+  const groupDefs = [
+    [/父母/, '父母（群像）', '家人', '家庭美满、关系好，是主角的托底；不懂他的生意但懂他，一顿饭一句话把气顺过来。'],
+    [/大学同学/, '大学同学（群像）', '朋友', '最好交朋友的时期交的朋友，毕业散在各地，上海重逢、来访、群聊不断，贯穿全书。'],
+    [/初高中同学|童年玩伴|华侨/, '初高中同学与童年玩伴（群像）', '朋友/海外线', '有人留学定居，有人是华侨后人继承遗产人脉，回乡探亲带海外渠道与见闻。'],
+    [/邻居|同事/, '同事与邻居（群像）', '日常人气', '谋生地的一圈人，蹭饭、帮忙、鸡毛蒜皮，日常不缺人气。'],
+    [/乡邻/, '乡邻（群像）', '乡土人气', '老家一圈人，赶集、红白喜事、家长里短。'],
+  ];
+  for (const [re, name, role, desc] of groupDefs)
+    if (re.test(raw) && !st.characters.some(c => c.name === name))
+      st.characters.push({ name, role, personality: AUTO + desc, motivation: '', relations: '', arc: '', scenePlan: '' });
+  st.characters.forEach((c, idx) => {
+    const blob = c.personality || '';
+    if (!c.motivation) {
+      const bits = pickLines(blob + '\n' + raw, idx === 0 ? ['平安就好', '期望', '不求', '想让', '顺顺利利'] : ['喜欢', '离不开', '只认', '挑食'], 2);
+      c.motivation = bits.length ? bits.join('；') : (idx === 0 ? AUTO + '平安顺遂地过好自己的日子，付出有回响，相伴有反馈。' : AUTO + '陪在主角身边，过安稳日常。');
+    }
+    if (!c.relations) {
+      const others = st.characters.filter(x => x !== c).map(x => x.name).slice(0, 4).join('、');
+      c.relations = AUTO + (others ? `与${others}互为家人/朋友，日常相伴、互相托底。` : '与主角互为家人，日常相伴。');
+    }
+    if (!c.arc) {
+      const bits = pickLines(raw, ['慢慢成仙', '人生轨迹', '定居', '创业', '长大', '岁月'], 2);
+      c.arc = idx === 0 && bits.length ? bits.join('；') : AUTO + (idx === 0 ? '从童年到成仙/定居，日子照旧，心境越来越平静看淡。' : '样子与性子始终如一，陪主角走完一生又看着岁月往后。');
+    }
+    if (!c.scenePlan) c.scenePlan = AUTO + (idx === 0 ? '第1章实景登场；每卷至少一场做饭/钓鱼/与家人朋友的实景戏。' : '第1章实景登场；每3章内至少一次实景台词或动作，不做只有提及的数字人。');
+    if (!c.personality) c.personality = AUTO + '性格待确认，先按温和厚道写，生成后回填。';
+    if (!c.role) c.role = idx === 0 ? '主角' : '重要配角';
+  });
+  // 伏笔章号
+  const volEnds = draft.outline.volumes.map(v => { const m = (v.chapterRange || '').match(/(\d+)\s*章?\s*$/); return m ? Number(m[1]) : null; }).filter(Boolean);
+  draft.foreshadows.forEach((f, i) => {
+    const m = String(f.desc).match(/第\s*(\d+)\s*章/);
+    if (!f.plantedChapter) f.plantedChapter = Math.min(1 + i * 10, 100);
+    if (!f.planChapter) f.planChapter = m ? Number(m[1]) : (volEnds.length ? volEnds[Math.min(i, volEnds.length - 1)] : 100 + i * 50);
+  });
+  if (!draft.foreshadows.length) {
+    const bits = pickLines(raw, ['伏笔', '来历不明', '留白', '秘密'], 4);
+    draft.foreshadows = (bits.length ? bits : ['主角身世/金手指来历留白，后期温和揭示']).map((d, i) => ({ desc: AUTO + d, plantedChapter: 1 + i * 10, planChapter: volEnds.length ? volEnds[Math.min(i, volEnds.length - 1)] : 100 + i * 50 }));
+  }
+  // 时间线：年份事件 + 分卷范围
+  const timeline = [];
+  for (const line of raw.split('\n')) {
+    const t = cleanMd(line.replace(/^[-*\s]+/, ''));
+    const ym = t.match(/(19|20)\d{2}/);
+    if (ym && t.length >= 10 && t.length <= 160 && !timeline.some(x => x.event === t))
+      timeline.push({ chapter: '', time: ym[0] + '年', event: t });
+    if (timeline.length >= 12) break;
+  }
+  draft.outline.volumes.forEach(v => timeline.push({ chapter: v.chapterRange || '', time: v.title, event: (v.summary || '').replace(/\s+/g, ' ').slice(0, 80) }));
+  draft.state.timeline = timeline;
+  // 人物状态表
+  const firstPlace = (st.factions.match(/资阳乡下|老家|乡下/) || ['老家'])[0];
+  draft.state.characters = st.characters.slice(0, 8).map(c => ({
+    name: c.name, location: firstPlace, level: c.role || '', relations: (c.relations || '').slice(0, 60), items: c.role === '主角' && /书页/.test(raw) ? '修仙书页（待确认）' : '—',
+  }));
+  // 前30章细纲种子：开篇方向 + 第一卷事件句轮换，每章细纲齐全不留空
+  const vol1 = draft.outline.volumes[0];
+  const beats = [];
+  if (draft.opening) beats.push(cleanMd(draft.opening));
+  for (const line of String(vol1?.summary || '').split('\n')) {
+    const t = cleanMd(line.replace(/^[-*\d.、\s]+/, ''));
+    if (t.length >= 12 && t.length <= 200 && !/章节范围/.test(t)) beats.push(t);
+  }
+  for (const b of pickLines(raw, ['遇见', '做饭', '钓鱼', '赶集', '上学', '朋友', '父母'], 10)) if (!beats.includes(b)) beats.push(b);
+  if (!beats.length) beats.push(draft.idea || '主角日常开场');
+  draft.chapterPlans = Array.from({ length: 30 }, (_, i) => {
+    const beat = beats[i % beats.length];
+    return { num: i + 1, title: i === 0 ? '开篇（待定名）' : `第${i + 1}章（待定名）`, plan: {
+      core: (i === 0 && draft.opening ? cleanMd(draft.opening) : `围绕「${beat.slice(0, 60)}」展开一件小事：${hero}的日常被这件小事轻轻推一下，付出有回响。`) + ' ' + AUTO,
+      conflict: '小冲突：日常里的小麻烦或小误会，不虐主，当章化解或留到下章翻盘。' + AUTO,
+      hook: '结尾留一点余味或小钩子，引出下一件小事。' + AUTO,
+      activeChoice: `${hero}主动做一个小选择（搭把手/做顿饭/去钓鱼/坦白一句），不被推着走。`,
+      storyTime: vol1 ? `${vol1.title}阶段` : '故事开端', countdown: '',
+    } };
+  });
+  // 填充率报告
+  const cells = [
+    ['创意', draft.idea], ['题材', draft.genre], ['背景世界', st.world], ['地图与势力', st.factions],
+    ['力量体系', st.powerSystem], ['主线冲突', st.mainConflict], ['爽点节奏', st.pacing], ['主题定调', st.theme],
+    ['避坑禁忌', st.taboos], ['结尾定调', st.ending], ['设定备注', st.notes], ['数值账本', st.ledger],
+    ['禁用句式', st.bannedPhrases], ['文风', draft.style.features],
+  ];
+  const filled = cells.filter(([, v]) => v && String(v).trim()).length;
+  draft.fillReport = { filled, total: cells.length, empty: cells.filter(([, v]) => !(v && String(v).trim())).map(([k]) => k),
+    characters: st.characters.length, volumes: draft.outline.volumes.length, foreshadows: draft.foreshadows.length,
+    timeline: draft.state.timeline.length, chapterPlans: draft.chapterPlans.length };
+}
+
 function mergeImport(project, draft, selected) {
   // 追加合并：不覆盖已有内容；同名人物/同名分卷/同描述伏笔报冲突并跳过（内容进备注）
   const sel = k => !selected || selected.includes(k);
@@ -734,6 +900,8 @@ function mergeImport(project, draft, selected) {
   const settings = { ...(project.settings || {}) };
   const appendText = (obj, key, val, label) => {
     if (!val || !String(val).trim()) return;
+    const cur0 = typeof obj[key] === 'string' ? obj[key] : '';
+    if (cur0.trim() && String(val).startsWith(AUTO)) { report.skipped.push(label + '（已有内容，自动补全稿不追加）'); return; }
     const cur = typeof obj[key] === 'string' ? obj[key] : (obj[key] ? JSON.stringify(obj[key]) : '');
     if (cur.includes(String(val).slice(0, 60))) { report.skipped.push(label + '（已存在相同内容）'); return; }
     obj[key] = cur ? cur + '\n\n【导入追加】\n' + val : val;
@@ -772,16 +940,33 @@ function mergeImport(project, draft, selected) {
   if (sel('style') && draft.style?.features) {
     const style = { ...(project.style || {}) };
     if (!style.features) { project.style = { authors: draft.style.authors || '', features: draft.style.features, source: 'import' }; report.added.push('文风档案'); }
+    else if (draft.style.features.startsWith(AUTO)) report.skipped.push('文风档案（已有内容，自动补全稿不追加）');
     else if (!style.features.includes(draft.style.features.slice(0, 60))) { report.conflicts.push('文风档案已存在，未覆盖，导入内容已追加到设定备注'); appendText(settings, 'notes', `【导入文风】\n${draft.style.features}`, '设定备注'); }
   }
   if (sel('foreshadows') && draft.foreshadows?.length) {
     const state = { characters: [], foreshadows: [], timeline: [], ...(project.state || {}) };
+    const realFore = draft.foreshadows.filter(f => !String(f.desc).startsWith(AUTO));
+    if (realFore.length && state.foreshadows.some(x => String(x.desc).startsWith(AUTO))) {
+      state.foreshadows = state.foreshadows.filter(x => !String(x.desc).startsWith(AUTO));
+      report.added.push('清除自动占位伏笔');
+    }
     for (const f of draft.foreshadows) {
+      if (String(f.desc).startsWith(AUTO) && state.foreshadows.some(x => !String(x.desc).startsWith(AUTO))) { report.skipped.push('自动占位伏笔（已有真伏笔）'); continue; }
       if (state.foreshadows.some(x => x.desc === f.desc)) report.skipped.push('伏笔（已存在）');
       else { state.foreshadows.push(f); report.added.push('伏笔'); }
     }
     project.state = state;
   }
+  if (sel('foreshadows') || sel('settings')) {
+    const state = { characters: [], foreshadows: [], timeline: [], ...(project.state || {}) };
+    for (const c of (draft.state?.characters || []))
+      if (!state.characters.some(x => x.name === c.name)) { state.characters.push(c); report.added.push(`人物状态「${c.name}」`); }
+    for (const t of (draft.state?.timeline || []))
+      if (!state.timeline.some(x => x.event === t.event || (t.chapter && x.chapter === t.chapter && x.time === t.time))) { state.timeline.push(t); }
+    if ((draft.state?.timeline || []).length) report.added.push('时间线');
+    project.state = state;
+  }
+  project.chapterPlansToAdd = sel('outline') ? (draft.chapterPlans || []) : [];
   return report;
 }
 
@@ -835,9 +1020,11 @@ const server = http.createServer(async (req, res) => {
       const r = db.prepare('INSERT INTO projects(title, idea, genre, target_words, settings_json, outline_json, style_json, state_json, status) VALUES(?,?,?,?,?,?,?,?,?)')
         .run(String(b.title || draft.title || '未命名作品').trim() || '未命名作品', draft.idea || '', draft.genre || '', Number(draft.target_words) || 2500,
           JSON.stringify(draft.settings || {}), JSON.stringify(draft.outline || {}), JSON.stringify(draft.style || {}),
-          JSON.stringify({ characters: [], foreshadows: draft.foreshadows || [], timeline: [] }),
+          JSON.stringify({ characters: draft.state?.characters || [], foreshadows: draft.foreshadows || [], timeline: draft.state?.timeline || [] }),
           draft.outline?.volumes?.length ? 'outline' : 'setting');
-      return json(res, 200, loadProject(Number(r.lastInsertRowid)));
+      const newId = Number(r.lastInsertRowid);
+      for (const cp of (draft.chapterPlans || [])) upsertChapter(newId, cp.num, { title: cp.title, plan: cp.plan, status: 'planned' });
+      return json(res, 200, loadProject(newId));
     }
     if (p === '/api/projects' && req.method === 'GET') {
       const rows = db.prepare("SELECT id, title, genre, status, updated_at, (SELECT COUNT(*) FROM chapters WHERE project_id = projects.id AND status = 'confirmed') AS done, (SELECT COALESCE(SUM(words),0) FROM chapters WHERE project_id = projects.id) AS words FROM projects ORDER BY updated_at DESC").all();
@@ -860,8 +1047,15 @@ const server = http.createServer(async (req, res) => {
         const b = await readBody(req);
         const draft = b.draft || parseSynopsis(b.text || '');
         const report = mergeImport(project, draft, Array.isArray(b.selected) ? b.selected : null);
-        const saved = updateProject(id, { idea: project.idea, genre: project.genre, settings: project.settings, outline: project.outline, style: project.style, state: project.state });
-        return json(res, 200, { project: saved, report });
+        updateProject(id, { idea: project.idea, genre: project.genre, settings: project.settings, outline: project.outline, style: project.style, state: project.state });
+        for (const cp of (project.chapterPlansToAdd || [])) {
+          const exist = project.chapters.find(c => c.num === cp.num);
+          if (!exist) { upsertChapter(id, cp.num, { title: cp.title, plan: cp.plan, status: 'planned' }); report.added.push(`第${cp.num}章细纲`); }
+          else if (planText(exist.plan).replace(/\s/g, '').length < PLAN_MIN_CHARS && !(exist.content || '').trim()) {
+            upsertChapter(id, cp.num, { title: exist.title || cp.title, plan: cp.plan, status: exist.status }); report.added.push(`补全第${cp.num}章细纲`);
+          }
+        }
+        return json(res, 200, { project: loadProject(id), report });
       }
       if (action === 'chapters' && req.method === 'PUT') {
         if (!loadProject(id)) return json(res, 404, { error: '不存在' });
