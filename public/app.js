@@ -37,7 +37,7 @@ function setProject(r) {
   const next = (r && r.project && typeof r.project === 'object') ? r.project : r;
   if (!next || typeof next !== 'object' || (next.ok === true && !next.id)) return project;
   const merged = { ...(project || {}), ...next };
-  if (!Array.isArray(merged.chapters)) merged.chapters = Array.isArray(project?.chapters) ? chaptersOf() : [];
+  if (!Array.isArray(merged.chapters)) merged.chapters = Array.isArray(project?.chapters) ? project.chapters : [];
   merged.settings = merged.settings && typeof merged.settings === 'object' ? merged.settings : {};
   if (!Array.isArray(merged.settings.characters)) merged.settings.characters = [];
   merged.outline = merged.outline && typeof merged.outline === 'object' ? merged.outline : {};
@@ -49,7 +49,7 @@ function setProject(r) {
   merged.stageLocks = merged.stageLocks && typeof merged.stageLocks === 'object' ? merged.stageLocks : {};
   project = merged; return project;
 }
-const chaptersOf = () => (Array.isArray(project?.chapters) ? chaptersOf() : []);
+const chaptersOf = () => (Array.isArray(project?.chapters) ? project.chapters : []);
 
 // ---------- 视图切换 ----------
 function showView(name) {
