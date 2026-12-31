@@ -167,12 +167,12 @@ function renderSetting() {
 function charCard(c, i) {
   const d = document.createElement('div'); d.className = 'char-card';
   d.innerHTML = `<div class="row"><input data-k="name" placeholder="姓名" value="${esc(c.name)}" style="max-width:120px"><input data-k="role" placeholder="角色" value="${esc(c.role)}" style="max-width:120px"><span class="spacer"></span><button class="small danger del">删除</button></div>
-    <input data-k="personality" placeholder="性格（含缺陷）" value="${esc(c.personality)}" style="margin-top:6px">
-    <input data-k="motivation" placeholder="核心动机" value="${esc(c.motivation)}" style="margin-top:6px">
-    <input data-k="relations" placeholder="与其他人物的关系" value="${esc(c.relations)}" style="margin-top:6px">
-    <input data-k="arc" placeholder="人物成长弧线" value="${esc(c.arc)}" style="margin-top:6px">
-    <input data-k="scenePlan" placeholder="实景戏计划（如：第9章疗养院探望实景）" value="${esc(c.scenePlan)}" style="margin-top:6px">`;
-  $$('input', d).forEach(inp => inp.oninput = () => { project.settings.characters[i][inp.dataset.k] = inp.value; dirty['setting.characters'] = true; });
+    <textarea data-k="personality" placeholder="性格（含缺陷）" style="margin-top:6px;min-height:70px">${esc(c.personality)}</textarea>
+    <textarea data-k="motivation" placeholder="核心动机" style="margin-top:6px;min-height:44px">${esc(c.motivation)}</textarea>
+    <textarea data-k="relations" placeholder="与其他人物的关系" style="margin-top:6px;min-height:44px">${esc(c.relations)}</textarea>
+    <textarea data-k="arc" placeholder="人物成长弧线" style="margin-top:6px;min-height:44px">${esc(c.arc)}</textarea>
+    <textarea data-k="scenePlan" placeholder="实景戏计划（如：第9章疗养院探望实景）" style="margin-top:6px;min-height:44px">${esc(c.scenePlan)}</textarea>`;
+  $$('input, textarea', d).forEach(inp => inp.oninput = () => { project.settings.characters[i][inp.dataset.k] = inp.value; dirty['setting.characters'] = true; });
   $('.del', d).onclick = () => { project.settings.characters.splice(i, 1); renderSetting(); };
   return d;
 }
@@ -356,6 +356,8 @@ function renderRight() {
   const parts = [];
   if (s.world) parts.push(`<b>世界</b><div class="muted" style="font-size:12px">${esc(String(s.world).slice(0, 140))}…</div>`);
   if (s.mainConflict) parts.push(`<b>主线</b><div class="muted" style="font-size:12px">${esc(String(s.mainConflict).slice(0, 140))}…</div>`);
+  if (s.pacing) parts.push(`<b>节奏</b><div class="muted" style="font-size:12px">${esc(String(s.pacing).slice(0, 120))}…</div>`);
+  if (s.theme) parts.push(`<b>主题</b><div class="muted" style="font-size:12px">${esc(String(s.theme).slice(0, 120))}…</div>`);
   $('#rightSetting').innerHTML = parts.length ? parts.join('<div style="height:6px"></div>') : '<div class="empty">尚未生成设定</div>';
   const fs = (project.state?.foreshadows || []).map(f => `<b>${esc(f.desc)}</b> <span class="muted">埋 ${f.plantedChapter ?? '?'}${f.resolved ? ' · 已收' : ''}</span>`).join('<br>');
   $('#rightForeshadows').innerHTML = fs || '<div class="empty">暂无</div>';
@@ -430,13 +432,14 @@ function openImport(mode) {
       const vols = draft.outline.volumes || [], chars = draft.settings.characters || [];
       const fieldRows = [
         ['idea', '创意/梗概', draft.idea], ['genre', '题材', draft.genre],
-        ['settings', '设定档案（含人物卡）', [draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.taboos && '避坑', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
-        ['outline', '大纲分卷', vols.length ? vols.map(v => `${v.title}${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；') : ''],
+        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
+        ['outline', '大纲分卷+前30章细纲', (vols.length ? vols.map(v => `${v.title}${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；') : '') + ((draft.chapterPlans || []).length ? `；细纲${draft.chapterPlans.length}章` : '')],
         ['style', '文风档案', draft.style.features ? (draft.style.authors || '已识别') : ''],
-        ['foreshadows', '伏笔清单', draft.foreshadows.length ? draft.foreshadows.length + ' 条' : ''],
+        ['foreshadows', '伏笔/状态/时间线', [draft.foreshadows.length && `伏笔${draft.foreshadows.length}条`, (draft.state?.characters || []).length && `人物状态${draft.state.characters.length}人`, (draft.state?.timeline || []).length && `时间线${draft.state.timeline.length}条`].filter(Boolean).join('、')],
       ].filter(([, , v]) => v);
       $('#impPreview', el).innerHTML = `
         <label>书名</label><input type="text" id="impTitle" value="${esc(draft.title || '')}" placeholder="未识别到书名，请填写">
+        ${draft.fillReport ? `<div class="label" style="margin-top:12px">格子填充率：${draft.fillReport.filled}/${draft.fillReport.total}${draft.fillReport.empty.length ? '，仍空：' + draft.fillReport.empty.join('、') : '，无空格子'}（自动补全处标注「待确认」）</div>` : ''}
         <div class="label" style="margin-top:12px">将导入的字段（勾选）${mode === 'append' ? ' · 追加合并，已有内容不覆盖，同名人物/分卷会报冲突' : ''}</div>
         ${fieldRows.map(([k, label, v]) => `<label class="imp-field"><input type="checkbox" data-imp="${k}" checked> <b>${label}</b><span class="muted"> ${esc(String(v).slice(0, 140))}</span></label>`).join('')}
         <div class="label" style="margin-top:12px">分段映射明细</div>
@@ -454,7 +457,8 @@ function openImport(mode) {
             if (!selected.includes('settings')) d.settings = {};
             if (!selected.includes('outline')) d.outline = {};
             if (!selected.includes('style')) d.style = {};
-            if (!selected.includes('foreshadows')) d.foreshadows = [];
+            if (!selected.includes('foreshadows')) { d.foreshadows = []; d.state = { characters: [], timeline: [] }; }
+            if (!selected.includes('outline')) d.chapterPlans = [];
             const p = await api('POST', '/api/projects/import', { draft: d, title: $('#impTitle', el).value.trim() });
             close(); toast('已导入创建《' + p.title + '》'); openProject(p.id);
           } else {
