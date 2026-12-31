@@ -1,1 +1,13 @@
-{"description":"AI 小说创作台（本地单用户，OpenAI 协议接口）","engines":{"node":">=22.13"},"main":"desktop/main.js","name":"novel-studio","scripts":{"build:windows":"bash scripts/build-windows.sh","start":"node server.js"},"version":"1.0.0"}
+{
+  "description": "AI 小说创作台（本地单用户，OpenAI 协议接口）",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "main": "desktop/main.js",
+  "name": "novel-studio",
+  "scripts": {
+    "build:windows": "bash scripts/build-windows.sh",
+    "start": "node server.js"
+  },
+  "version": "1.0.2"
+}
