@@ -483,9 +483,18 @@ const GEN = {
     return chatStream({ kind: 'setting', messages: [{ role: 'system', content: sys }, { role: 'user', content: usr }], onDelta: s => sendSse('delta', { text: s }), signal });
   },
   async outline(project, signal) {
+    const existingVolumes = Array.isArray(project.outline?.volumes) ? project.outline.volumes : [];
+    const existingChapters = (project.chapters || []).slice(0, 30).map(c => ({ num: c.num, title: c.title, plan: c.plan }));
     return chatStream({ kind: 'setting', messages: [
       { role: 'system', content: renderPrompt('outline_system', {}) },
-      { role: 'user', content: renderPrompt('outline_user', { setting: settingSummary(project), volumes: 3, chapters: 30, target_words: project.target_words || 2500 }) },
+      { role: 'user', content: renderPrompt('outline_user', {
+        setting: settingSummary(project),
+        volumes: existingVolumes.length || 3,
+        chapters: Math.max(30, existingChapters.length),
+        target_words: project.target_words || 2500,
+        existing_volumes: existingVolumes.length ? JSON.stringify(existingVolumes, null, 2) : '（无）',
+        existing_chapters: existingChapters.length ? JSON.stringify(existingChapters, null, 2) : '（无）',
+      }) },
     ], onDelta: s => sendSse('delta', { text: s }), signal });
   },
   async chapterPlan(project, num, signal) {
@@ -1145,7 +1154,7 @@ const server = http.createServer(async (req, res) => {
         else if (kind === 'chapter') full = await GEN.chapter(project, Number(b.num), ac.signal, b.mode || 'write');
         if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
         if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','ending','notes','ledger','bannedPhrases','characters'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
-        if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，请重试'); applyOutline(id, o); sendSse('done', { kind }); return json(res, 200, { ok: true }); }
+        if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，已保留原有分卷与细纲，请重试'); const report = applyOutline(id, o); sendSse('done', { kind, report }); return json(res, 200, { ok: true, report }); }
         if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); upsertChapter(id, Number(b.num), { plan, title: plan.title || '', status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
         if (kind === 'chapter') {
           const content = (b.mode === 'append' && (project.chapters.find(c => c.num === Number(b.num))?.content || '').trim())
@@ -1195,15 +1204,92 @@ const server = http.createServer(async (req, res) => {
 });
 function project_chapter(id, num) { return db.prepare('SELECT * FROM chapters WHERE project_id = ? AND num = ?').get(id, num); }
 function applyOutline(id, outline) {
-  const volumes = Array.isArray(outline.volumes) ? outline.volumes : [];
-  const chapters = Array.isArray(outline.chapters) ? outline.chapters : [];
-  db.prepare("DELETE FROM chapters WHERE project_id = ? AND status = 'planned'").run(id);
-  for (const c of chapters) {
-    if (!Number.isInteger(c.num)) continue;
-    const existing = db.prepare('SELECT * FROM chapters WHERE project_id = ? AND num = ?').get(id, c.num);
-    if (existing && existing.status !== 'planned') continue; // 已写正文/已确认的章节细纲保留
-    upsertChapter(id, c.num, { title: c.title || '', plan: { core: c.core || c.event || '', conflict: c.conflict || '', hook: c.hook || '' }, status: 'planned' });
+  const project = loadProject(id);
+  if (!project) throw new Error('项目不存在');
+  const genVolumes = (Array.isArray(outline.volumes) ? outline.volumes : [])
+    .filter(v => v && typeof v === 'object' && String(v.title || v.summary || '').trim());
+  const genChapters = (Array.isArray(outline.chapters) ? outline.chapters : [])
+    .map(c => ({ ...c, num: Number(c?.num) }))
+    .filter(c => Number.isInteger(c.num) && c.num >= 1 && String(c.core || c.event || c.conflict || c.hook || '').trim());
+  const existingVolumes = Array.isArray(project.outline?.volumes) ? project.outline.volumes : [];
+  const existingChapters = project.chapters || [];
+  // 生成结果整体无效时不碰原数据（导入分卷/细纲种子原样保留）
+  if (!genVolumes.length && !genChapters.length) {
+    if (existingVolumes.length || existingChapters.length) throw new Error('大纲生成结果为空，已保留原有分卷与细纲，未做任何修改，请重试');
+    throw new Error('大纲生成结果为空，请重试');
   }
-  updateProject(id, { outline: { volumes, chapters }, status: 'outline' });
+  const normTitle = t => String(t || '').replace(/^第[一二三四五六七八九十百\d]+卷[：:、\s]*/, '').replace(/[\s：:，,。·\-—]/g, '');
+  const report = { volumesBefore: existingVolumes.length, volumesAfter: 0, volumesPreserved: 0, volumesAdded: 0, chaptersBefore: existingChapters.length, chaptersAfter: 0, chaptersUpdated: 0, chaptersPreserved: 0, chaptersAdded: 0 };
+  db.exec('BEGIN');
+  try {
+    // ---- 分卷：已有分卷只补全不覆盖不丢卷 ----
+    let volumes;
+    if (existingVolumes.length) {
+      volumes = existingVolumes.map(v => ({ ...v }));
+      const matched = new Set();
+      for (const gv of genVolumes) {
+        let idx = volumes.findIndex((v, i) => !matched.has(i) && normTitle(v.title) && normTitle(v.title) === normTitle(gv.title));
+        if (idx < 0 && Number.isInteger(Number(gv.index)) && Number(gv.index) >= 1 && Number(gv.index) <= volumes.length && !matched.has(Number(gv.index) - 1)) idx = Number(gv.index) - 1;
+        if (idx >= 0) {
+          matched.add(idx);
+          const cur = volumes[idx];
+          const genSummary = String(gv.summary || '').trim();
+          // 原摘要已详细则不覆盖；较短时把生成内容作为补全附上，卷名/章节范围始终保留原值
+          if (genSummary && !(cur.summary || '').includes(genSummary) && (cur.summary || '').length < 600) {
+            cur.summary = ((cur.summary || '').trim() ? (cur.summary || '').trim() + '\n【生成补全】' : '') + genSummary;
+          }
+          if (!cur.chapterRange && gv.chapterRange) cur.chapterRange = gv.chapterRange;
+        } else if (String(gv.title || '').trim()) {
+          volumes.push({ index: volumes.length + 1, title: String(gv.title).trim(), summary: String(gv.summary || ''), chapterRange: gv.chapterRange || '' });
+          report.volumesAdded++;
+        }
+      }
+      report.volumesPreserved = existingVolumes.length;
+    } else {
+      volumes = genVolumes.map((v, i) => ({ index: i + 1, title: String(v.title || `第${i + 1}卷`), summary: String(v.summary || ''), chapterRange: v.chapterRange || '' }));
+      report.volumesAdded = volumes.length;
+    }
+    volumes.forEach((v, i) => v.index = i + 1);
+    report.volumesAfter = volumes.length;
+
+    // ---- 章节细纲：永不删除已有章节；生成完整才细化 planned 章，残缺只填空字段 ----
+    const byNum = new Map(existingChapters.map(c => [c.num, c]));
+    const seenGen = new Set();
+    for (const gc of genChapters) {
+      if (seenGen.has(gc.num)) continue;
+      seenGen.add(gc.num);
+      const genPlan = { core: String(gc.core || gc.event || ''), conflict: String(gc.conflict || ''), hook: String(gc.hook || '') };
+      const genLen = (genPlan.core + genPlan.conflict + genPlan.hook).replace(/\s/g, '').length;
+      const exist = byNum.get(gc.num);
+      if (!exist) {
+        upsertChapter(id, gc.num, { title: gc.title || '', plan: genPlan, status: 'planned' });
+        report.chaptersAdded++;
+      } else if (exist.status !== 'planned' || (exist.content || '').trim()) {
+        report.chaptersPreserved++; // 已写正文/已确认：不动
+      } else if (genLen >= PLAN_MIN_CHARS && genPlan.core.trim() && genPlan.hook.trim()) {
+        // 保留种子里的主动选择/故事时间等额外字段，只细化核心三项与标题
+        upsertChapter(id, gc.num, { title: gc.title || exist.title, plan: { ...(exist.plan || {}), ...genPlan }, status: 'planned' });
+        report.chaptersUpdated++;
+      } else {
+        const merged = { ...(exist.plan || {}) };
+        let changed = false;
+        for (const k of ['core', 'conflict', 'hook']) if (!String(merged[k] || '').trim() && genPlan[k].trim()) { merged[k] = genPlan[k]; changed = true; }
+        if (changed) { upsertChapter(id, gc.num, { title: exist.title || gc.title || '', plan: merged, status: 'planned' }); report.chaptersUpdated++; }
+        else report.chaptersPreserved++;
+      }
+    }
+    report.chaptersPreserved += existingChapters.filter(c => !seenGen.has(c.num)).length;
+
+    const after = loadProject(id);
+    report.chaptersAfter = after.chapters.length;
+    const outlineChapters = after.chapters.map(c => ({ num: c.num, title: c.title, core: c.plan?.core || '', conflict: c.plan?.conflict || '', hook: c.plan?.hook || '' }));
+    updateProject(id, { outline: { ...(project.outline || {}), volumes, chapters: outlineChapters }, status: 'outline' });
+    db.exec('COMMIT');
+  } catch (e) {
+    try { db.exec('ROLLBACK'); } catch { /* 无事务时忽略 */ }
+    throw e;
+  }
+  report.message = `分卷 ${report.volumesBefore}→${report.volumesAfter} 卷（保留 ${report.volumesPreserved}、新增 ${report.volumesAdded}），细纲 ${report.chaptersBefore}→${report.chaptersAfter} 章（细化 ${report.chaptersUpdated}、保留 ${report.chaptersPreserved}、新增 ${report.chaptersAdded}）`;
+  return report;
 }
 server.listen(PORT, HOST, () => console.log(`AI 小说创作台已启动: http://${HOST}:${PORT}`));
