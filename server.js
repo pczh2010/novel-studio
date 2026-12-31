@@ -558,7 +558,9 @@ const GEN = {
     const nums = Array.from({length: count}, (_, i) => start + i);
     const chapters = nums.map(n => project.chapters.find(c => c.num === n));
     const missing = nums.filter((n, i) => !chapters[i]);
-    if (missing.length) throw new Error('章节不存在: ' + missing.join(','));
+    if (missing.length) ensurePlans(projectId, missing); // 30章后一次生成10章自动续细纲
+    const chapters2 = nums.map(n => loadProject(projectId).chapters.find(c => c.num === n));
+    chapters.splice(0, chapters.length, ...chapters2);
     const thin = chapters.filter(c => planText(c.plan).replace(/\s/g,'').length < PLAN_MIN_CHARS).map(c => c.num);
     if (thin.length) throw new Error(`第${thin.join('、')}章细纲不足${PLAN_MIN_CHARS}字，已拦截批量生成。先补细纲或一键批量生成细纲草稿。`);
     const batchOutline = chapters.map(c => `第${c.num}章 ${c.title}：${JSON.stringify(c.plan||{})}`).join('\n');
@@ -653,7 +655,7 @@ function titleClauses(text) {
 function normalizeTitleStyle(raw) {
   let t = cleanMd(raw)
     .replace(/^第[\d一二三四五六七八九十百]+章[\s·:：-]*/, '')
-    .replace(/[《》「」『』“”"'，。；：、！？!?·…—\-_()（）【】\[\]\s]/g, '')
+    .replace(/[《》「」『』“”"'，。；：、！？!?·…—\-_()（）【】\[\]\s+＋/\\|]/g, '')
     .replace(/^(核心事件|冲突|钩子|事件)/, '')
     .replace(/(的日常|这件小事|一件小事|的事情|这件事)$/, '')
     .trim();
@@ -1072,6 +1074,54 @@ function fillImportDraft(draft, raw) {
     timeline: draft.state.timeline.length, chapterPlans: draft.chapterPlans.length };
 }
 
+
+// ---------- 继续生成下一批细纲种子（30章后依次推进到1000章） ----------
+function volumeRange(v){ const m=String(v?.chapterRange||v?.summary||'').match(/第\s*(\d+)\s*[-–—~]\s*(\d+)\s*章/); return m?[Number(m[1]),Number(m[2])]:null; }
+function volumeForChapter(project,num){
+  const vols=project.outline?.volumes||[];
+  for(const v of vols){ const r=volumeRange(v); if(r&&num>=r[0]&&num<=r[1]) return v; }
+  // 无范围时按卷序均分1000章兜底
+  if(vols.length){ const idx=Math.min(vols.length-1,Math.floor((num-1)/(1000/vols.length))); return vols[idx]; }
+  return null;
+}
+function seedNextPlans(project,start,count){
+  const vols=project.outline?.volumes||[];
+  const hero=(project.settings?.characters||[]).find(c=>/主角/.test(c.role||''))?.name||(project.settings?.characters||[])[0]?.name||'主角';
+  const used=new Set((project.chapters||[]).map(c=>String(c.title||'').trim()).filter(Boolean));
+  const out=[];
+  for(let num=start;num<start+count;num++){
+    const vol=volumeForChapter(project,num);
+    const beats=[];
+    for(const line of String(vol?.summary||'').split('\n')){
+      const t=cleanMd(line.replace(/^[-*\d.、\s]+/,''));
+      if(t.length>=12&&t.length<=220&&!/章节范围|全文|不要|合法|治愈|逆袭|祖先|贯穿|定调|主题|风格|符合现代|赚钱方式|起承转合|流水账/.test(t)) beats.push(t);
+    }
+    if(!beats.length) beats.push(project.settings?.pacing||project.idea||'主角日常推进');
+    const beat=beats[(num-1)%beats.length];
+    const cycle=Math.floor((num-1)/beats.length);
+    const title=deriveChapterTitle(beat,num,used,cycle,[vol?.title,project.settings?.pacing].filter(Boolean).join('。'));
+    out.push({num,title,plan:{
+      core:`围绕「${beat.slice(0,80)}」展开一件小事：${hero}在${vol?vol.title:'当前阶段'}里把日子往前推一步，付出有回响，人物关系与状态随之变化。`,
+      conflict:'小冲突：日常里的小麻烦或小误会，不虐主，当章化解或留到下章翻盘，挫折有家人朋友托底。',
+      hook:'结尾留一点余味或小钩子，引出下一件小事。',
+      activeChoice:`${hero}主动做一个小选择（搭把手/做顿饭/去钓鱼/坦白一句），不被推着走。`,
+      storyTime:vol?`${vol.title}阶段`:'故事推进中',countdown:'',
+    }});
+  }
+  return out;
+}
+function ensurePlans(id,nums){
+  let project=loadProject(id); const missing=nums.filter(n=>!project.chapters.some(c=>c.num===n));
+  if(!missing.length) return [];
+  const start=Math.min(...missing), end=Math.max(...missing);
+  // 只补缺失章（通常是尾部连续续产），标题与已有不重复
+  const seeds=seedNextPlans(project,start,end-start+1).filter(x=>missing.includes(x.num));
+  for(const x of seeds) upsertChapter(id,x.num,{title:x.title,plan:x.plan,status:'planned'});
+  project=loadProject(id);
+  updateProject(id,{outline:{...(project.outline||{}),chapters:project.chapters.map(c=>({num:c.num,title:c.title,core:c.plan?.core||'',conflict:c.plan?.conflict||'',hook:c.plan?.hook||''}))}});
+  return seeds.map(x=>x.num);
+}
+
 function mergeImport(project, draft, selected) {
   // 追加合并：不覆盖已有内容；同名人物/同名分卷/同描述伏笔报冲突并跳过（内容进备注）
   const sel = k => !selected || selected.includes(k);
@@ -1254,6 +1304,15 @@ const server = http.createServer(async (req, res) => {
         const project = loadProject(id); if (!project) return json(res, 404, { error: '不存在' });
         const b = await readBody(req);
         const ac = new AbortController(); req.on('close', () => { if (!res.writableEnded) ac.abort(); });
+        if (kind === 'plans_next') {
+          const maxNum = project.chapters.length ? Math.max(...project.chapters.map(c => c.num)) : 0;
+          const start = maxNum + 1;
+          if (start > 1000) return json(res, 400, { error: '已到第1000章，全书细纲已齐' });
+          const count = Math.min(30, Math.max(1, Number(b.count) || 30), 1001 - start);
+          const added = ensurePlans(id, Array.from({length: count}, (_, i) => start + i));
+          const pr = loadProject(id);
+          return json(res, 200, { ok: true, added, start, end: start + count - 1, message: `已生成第${start}–${start + count - 1}章细纲`, project: pr });
+        }
         if (kind === 'plans_batch') {
           // 一键补齐：待定名章节先按细纲提炼具体标题（不依赖模型），空细纲再调模型补
           const context = (project.outline?.volumes || []).map(v => `${v.title}。${v.summary || ''}`).join('\n');
