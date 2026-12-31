@@ -9,5 +9,5 @@
     "build:windows": "bash scripts/build-windows.sh",
     "start": "node server.js"
   },
-  "version": "1.0.5"
+  "version": "1.0.6"
 }
