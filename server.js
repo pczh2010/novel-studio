@@ -629,42 +629,80 @@ function titleClauses(text) {
   }
   return out;
 }
-function trimTitle(t) {
-  t = String(t || '').replace(/[《》「」『』“”"'，。；：、\s]+$/g, '').trim();
-  if (t.length <= 16) return t;
-  const cut = t.slice(0, 16);
-  const natural = Math.max(cut.lastIndexOf('的'), cut.lastIndexOf('了'), cut.lastIndexOf('和'), cut.lastIndexOf('与'));
-  return (natural >= 8 ? cut.slice(0, natural + 1) : cut).replace(/[的了和与]$/, '');
+// 统一章名风格：日常治愈短句式，4–10 字，名词/动作短语，无标点、无残片、无元话术，全书一致
+function normalizeTitleStyle(raw) {
+  let t = cleanMd(raw)
+    .replace(/^第[\d一二三四五六七八九十百]+章[\s·:：-]*/, '')
+    .replace(/[《》「」『』“”"'，。；：、！？!?·…—\-_()（）【】\[\]\s]/g, '')
+    .replace(/^(核心事件|冲突|钩子|事件)/, '')
+    .replace(/(的日常|这件小事|一件小事|的事情|这件事)$/, '')
+    .trim();
+  if (!t || isPlaceholderTitle(t)) return '';
+  if (/待确认|自动补全|核心事件|小高潮|中高潮|章节范围|付出有回响|轻轻推一下|引出下一|结尾留|戏份|钩子|纠纷|副线|选品|风口|锦上添花|不自知|掉书袋|鸡毛蒜皮|被欺负|日常里|人物圈|修为进度|起伏预案|赚钱方式|落点|爽点|节奏|分布|钉卷|一笔带过|为主|笔墨|全文|通顺|起承转合|流水账|不要|文脉|源头|闯荡|琐事|贵妇|嫌弃|告别|毕业后散|不懂生意|已经是|只是|仙人处理|多年以后|成仙以后|岁月日常|慢慢成仙|合法|治愈|喜剧|逆袭|祖先|贯穿|全书|离世|孤儿|过程|镇场|讲理|滚得|很小的时候|一句话就把|定调|主题|风格|符合|方式|人生|岁月|一生|永远|松软|垫子|开篇方向|结束时|已经成仙|家庭美满|生意失败|解决问题|言谈有来处|蹭饭都是|后代来访|压箱底|陪伴|美满|失败|问题|写到未来|待人接物|遇到挫折|记得这帮人|看得很淡|气质懒散|分寸|挫折/.test(t)) return '';
+  if (t.length > 10) {
+    const cut = t.slice(0, 10);
+    let natural = -1;
+    for (const ch of ['的','了','里','边','上','下','和','与']) natural = Math.max(natural, cut.lastIndexOf(ch));
+    t = (natural >= 5 ? cut.slice(0, natural + 1) : cut).replace(/[的了和与在把被就也还又再]$/, '');
+  }
+  t = t.replace(/^[他她我你它]/, '').replace(/[的了和与在把被就也还又再]$/, '');
+  return t.length >= 4 && t.length <= 10 ? t : '';
 }
-// variant 用于同一事件句轮换多章时取不同分句；used 保证 30 章标题互不重复
+function isUnifiedTitle(title) {
+  const t = String(title || '').trim();
+  return t.length >= 4 && t.length <= 10 && normalizeTitleStyle(t) === t && !/^[他她我你]/.test(t);
+}
+function titleScore(t) {
+  let sc = 0;
+  if (t.length >= 5 && t.length <= 9) sc += 3;
+  if (/的|里|边|上|下|旁|前|后/.test(t)) sc += 2;
+  if (/猫|书|鱼|庙|集|糖|饭|茶|雨|雪|风|月|花|树|河|山|田|院|屋|灯|信|梦|年|春|夏|秋|冬/.test(t)) sc += 1;
+  if (/发现|决定|开始|觉得|知道|想要|因为|所以|但是|然后|后来|事情|问题|时候|进行|通过|对于|关于/.test(t)) sc -= 4;
+  if (/^[他她我你]/.test(t)) sc -= 3;
+  return sc;
+}
+function trimTitle(t) { return normalizeTitleStyle(t); }
+// variant 用于同一事件句轮换多章时取不同分句；used 保证标题互不重复；候选按统一风格评分排序
 function deriveChapterTitle(text, num, used, variant = 0, fallbackText = '') {
-  const clauses = [...titleClauses(text), ...titleClauses(fallbackText).filter(c => !titleClauses(text).includes(c))];
-  const start = clauses.length ? ((variant % clauses.length) + clauses.length) % clauses.length : 0;
-  for (let k = 0; k < clauses.length; k++) {
-    const cand = trimTitle(clauses[(start + k) % clauses.length]);
-    if (cand.length >= 4 && !isPlaceholderTitle(cand) && !used.has(cand)) { used.add(cand); return cand; }
+  const raw = [...titleClauses(text), ...titleClauses(fallbackText)];
+  const seen = new Set(); const cands = [];
+  for (const c of raw) { const n = normalizeTitleStyle(c); if (n && !seen.has(n)) { seen.add(n); cands.push(n); } }
+  cands.sort((a, b) => titleScore(b) - titleScore(a));
+  const start = cands.length ? ((variant % cands.length) + cands.length) % cands.length : 0;
+  // variant 只在同分候选间轮换，避免每章都取最高分同一句
+  const topScore = cands.length ? titleScore(cands[0]) : 0;
+  const top = cands.filter(c => titleScore(c) >= topScore - 1);
+  const ordered = [...top.slice(start % Math.max(top.length,1)), ...top.slice(0, start % Math.max(top.length,1)), ...cands.filter(c => !top.includes(c))];
+  if (ordered.length && topScore >= 4) for (const cand of ordered) if (!used.has(cand)) { used.add(cand); return cand; }
+  const pool = ['林子里的风','溪边的小鱼','灶台边的饭香','赶集的日子','放学路上','院子里的猫','田埂上的影子','冬夜的被窝','山货小摊','邻里小事','书页的微光','猫爪边的书','河边的钓竿','老屋的灯火','乡间小路','石头上的猫','田野的风','小院的晚饭','集市的糖人','雨后的屋檐'];
+  for (let k = 0; k < pool.length; k++) { const cand = pool[(num - 1 + k) % pool.length]; if (!used.has(cand)) { used.add(cand); return cand; } }
+  for (const cand of ordered) if (!used.has(cand)) { used.add(cand); return cand; }
+  const base = cands[0] || '日常里的小事';
+  for (const suffix of ['之后','那天','小记','余味','新篇','时光']) {
+    const cand = normalizeTitleStyle(base.slice(0, 8) + suffix);
+    if (cand && !used.has(cand)) { used.add(cand); return cand; }
   }
-  // 分句用尽：两分句拼接，再不行加日常后缀，仍保证具体且不重名
-  const base = clauses.length ? trimTitle(clauses[start % clauses.length]) : '日常里的小事';
-  for (const suffix of ['之后', '那天', '小记', '后续', '余味', '新篇']) {
-    const cand = trimTitle(base) + suffix;
-    if (!used.has(cand)) { used.add(cand); return cand; }
-  }
-  const cand = `${trimTitle(base)}·${num}`;
+  const cand = normalizeTitleStyle(base.slice(0, 7) + '日常' + num) || `日常小事${num}`;
   used.add(cand); return cand;
 }
-// 给一批章节补具体标题：只动占位名，已有具体章名不动；返回补了几章
-function fillPlaceholderTitles(chapters, contextText = '') {
-  const used = new Set(chapters.map(c => String(c.title || '').trim()).filter(t => t && !isPlaceholderTitle(t)));
+// 给一批章节统一标题：all=true 时乱标题（非统一风格）也重整，已统一的保留；只改标题不动正文
+function unifyChapterTitles(chapters, contextText = '', all = false) {
+  const used = new Set(chapters.map(c => String(c.title || '').trim()).filter(t => isUnifiedTitle(t)));
   let filled = 0;
   for (const c of chapters) {
-    if (!isPlaceholderTitle(c.title)) continue;
+    if (isUnifiedTitle(c.title)) continue;
+    if (!all && !isPlaceholderTitle(c.title)) continue;
     const plan = c.plan || {};
-    c.title = deriveChapterTitle([plan.core, plan.event, plan.conflict, plan.hook].filter(Boolean).join('。'), c.num, used, c.num - 1, contextText);
-    filled++;
+    const old = String(c.title || '').trim();
+    // 先试把旧标题本身规范化（保留原意），不行再按细纲提炼
+    const norm = normalizeTitleStyle(old);
+    if (norm && !used.has(norm) && titleScore(norm) >= 0) { c.title = norm; used.add(norm); }
+    else c.title = deriveChapterTitle([plan.core, plan.event, plan.conflict, plan.hook].filter(Boolean).join('。'), c.num, used, c.num - 1, contextText);
+    if (c.title !== old) filled++;
   }
   return filled;
 }
+function fillPlaceholderTitles(chapters, contextText = '') { return unifyChapterTitles(chapters, contextText, false); }
 function splitSections(text) {
   const lines = String(text || '').replace(/\r\n?/g, '\n').split('\n');
   const sections = []; let cur = { heading: '', level: 0, body: [] };
@@ -935,7 +973,7 @@ function fillImportDraft(draft, raw) {
   if (draft.opening) beats.push(cleanMd(draft.opening));
   for (const line of String(vol1?.summary || '').split('\n')) {
     const t = cleanMd(line.replace(/^[-*\d.、\s]+/, ''));
-    if (t.length >= 12 && t.length <= 200 && !/章节范围/.test(t)) beats.push(t);
+    if (t.length >= 12 && t.length <= 200 && !/章节范围|全文|不要|合法|治愈|逆袭|祖先|贯穿|定调|主题|风格|符合现代|赚钱方式|起承转合|流水账/.test(t)) beats.push(t);
   }
   for (const b of pickLines(raw, ['遇见', '做饭', '钓鱼', '赶集', '上学', '朋友', '父母'], 10)) if (!beats.includes(b)) beats.push(b);
   if (!beats.length) beats.push(draft.idea || '主角日常开场');
@@ -1152,8 +1190,8 @@ const server = http.createServer(async (req, res) => {
         if (kind === 'plans_batch') {
           // 一键补齐：待定名章节先按细纲提炼具体标题（不依赖模型），空细纲再调模型补
           const context = (project.outline?.volumes || []).map(v => `${v.title}。${v.summary || ''}`).join('\n');
-          const titled = project.chapters.filter(c => isPlaceholderTitle(c.title));
-          fillPlaceholderTitles(project.chapters, context);
+          const titled = project.chapters.filter(c => !isUnifiedTitle(c.title));
+          unifyChapterTitles(project.chapters, context, true);
           for (const c of titled) upsertChapter(id, c.num, { title: c.title });
           const empty = project.chapters.filter(c => planText(c.plan).replace(/\s/g,'').length < PLAN_MIN_CHARS && !(c.content||'').trim());
           const done = [];
@@ -1161,8 +1199,7 @@ const server = http.createServer(async (req, res) => {
             const full = await GEN.chapterPlan(loadProject(id), c.num, ac.signal);
             const plan = parseJsonLoose(full);
             const used = new Set(loadProject(id).chapters.map(x => x.title).filter(t => t && !isPlaceholderTitle(t)));
-            const title = !isPlaceholderTitle(plan.title) ? plan.title
-              : (!isPlaceholderTitle(c.title) ? c.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), c.num, used, c.num - 1, context));
+            const title = normalizeTitleStyle(plan.title) || (isUnifiedTitle(c.title) ? c.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), c.num, used, c.num - 1, context));
             upsertChapter(id, c.num, { plan, title, status: 'planned' });
             done.push(c.num);
           }
@@ -1231,7 +1268,7 @@ const server = http.createServer(async (req, res) => {
         if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
         if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','ending','notes','ledger','bannedPhrases','characters'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
         if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，已保留原有分卷与细纲，请重试'); const report = applyOutline(id, o); sendSse('done', { kind, report }); return json(res, 200, { ok: true, report }); }
-        if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); const existCh = project.chapters.find(c => c.num === Number(b.num)); const usedT = new Set(project.chapters.map(x => x.title).filter(t => t && !isPlaceholderTitle(t))); const title = !isPlaceholderTitle(plan.title) ? plan.title : (!isPlaceholderTitle(existCh?.title) ? existCh.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), Number(b.num), usedT, Number(b.num) - 1)); upsertChapter(id, Number(b.num), { plan, title, status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
+        if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); const existCh = project.chapters.find(c => c.num === Number(b.num)); const usedT = new Set(project.chapters.map(x => x.title).filter(t => t && !isPlaceholderTitle(t))); const title = normalizeTitleStyle(plan.title) || (isUnifiedTitle(existCh?.title) ? existCh.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), Number(b.num), usedT, Number(b.num) - 1)); upsertChapter(id, Number(b.num), { plan, title, status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
         if (kind === 'chapter') {
           const content = (b.mode === 'append' && (project.chapters.find(c => c.num === Number(b.num))?.content || '').trim())
             ? project.chapters.find(c => c.num === Number(b.num)).content.replace(/\s+$/, '') + '\n\n' + full.trim()
@@ -1331,12 +1368,12 @@ function applyOutline(id, outline) {
     // ---- 章节细纲：永不删除已有章节；生成完整才细化 planned 章，残缺只填空字段 ----
     // 标题：生成给的具体章名必须更新；生成没给/给占位名时按细纲提炼，绝不留待定名
     const byNum = new Map(existingChapters.map(c => [c.num, c]));
-    const usedTitles = new Set(existingChapters.map(c => String(c.title || '').trim()).filter(t => t && !isPlaceholderTitle(t)));
+    const usedTitles = new Set(existingChapters.map(c => String(c.title || '').trim()).filter(t => isUnifiedTitle(t)));
     const volContext = volumes.map(v => `${v.title}。${v.summary || ''}`).join('\n');
     const concreteTitle = (gc, exist, genPlan) => {
-      const genTitle = String(gc?.title || '').trim();
-      if (genTitle && !isPlaceholderTitle(genTitle) && (!usedTitles.has(genTitle) || exist?.title === genTitle)) { usedTitles.add(genTitle); return genTitle; }
-      if (exist && !isPlaceholderTitle(exist.title)) return exist.title;
+      const genTitle = normalizeTitleStyle(gc?.title || '');
+      if (genTitle && (!usedTitles.has(genTitle) || exist?.title === genTitle)) { usedTitles.add(genTitle); return genTitle; }
+      if (exist && isUnifiedTitle(exist.title)) return exist.title;
       const text = [genPlan?.core, genPlan?.conflict, genPlan?.hook, exist?.plan?.core, exist?.plan?.conflict, exist?.plan?.hook].filter(Boolean).join('。');
       return deriveChapterTitle(text, gc.num, usedTitles, gc.num - 1, volContext);
     };
@@ -1348,13 +1385,13 @@ function applyOutline(id, outline) {
       const genLen = (genPlan.core + genPlan.conflict + genPlan.hook).replace(/\s/g, '').length;
       const exist = byNum.get(gc.num);
       const title = concreteTitle(gc, exist, genPlan);
-      if (exist && isPlaceholderTitle(exist.title)) report.titlesFilled++;
+      if (exist && !isUnifiedTitle(exist.title)) report.titlesFilled++;
       if (!exist) {
         upsertChapter(id, gc.num, { title, plan: genPlan, status: 'planned' });
         report.chaptersAdded++;
       } else if (exist.status !== 'planned' || (exist.content || '').trim()) {
-        // 已写正文/已确认：正文细纲不动，但占位标题必须补成具体章名
-        if (isPlaceholderTitle(exist.title)) upsertChapter(id, gc.num, { title });
+        // 已写正文/已确认：正文细纲不动，但标题统一为短句式风格
+        if (!isUnifiedTitle(exist.title)) upsertChapter(id, gc.num, { title });
         report.chaptersPreserved++;
       } else if (genLen >= PLAN_MIN_CHARS && genPlan.core.trim() && genPlan.hook.trim()) {
         // 保留种子里的主动选择/故事时间等额外字段，只细化核心三项与标题
@@ -1372,10 +1409,10 @@ function applyOutline(id, outline) {
     }
     report.chaptersPreserved += existingChapters.filter(c => !seenGen.has(c.num)).length;
     // 生成没覆盖到的待定名章节一并补具体标题
-    const leftover = loadProject(id).chapters.filter(c => isPlaceholderTitle(c.title));
+    const leftover = loadProject(id).chapters.filter(c => !isUnifiedTitle(c.title));
     if (leftover.length) {
       const all = loadProject(id).chapters;
-      report.titlesFilled += fillPlaceholderTitles(all, volContext);
+      report.titlesFilled += unifyChapterTitles(all, volContext, true);
       for (const c of all.filter(x => leftover.some(l => l.num === x.num))) upsertChapter(id, c.num, { title: c.title });
     }
 
