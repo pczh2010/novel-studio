@@ -237,8 +237,8 @@ $('#btnBatchPlans') && ($('#btnBatchPlans').onclick = async () => {
 $('#btnGenOutline').onclick = async () => {
   if (!project.settings || !Object.keys(project.settings).length) return toast('请先生成设定集', true);
   const btn = $('#btnGenOutline'); btn.disabled = true; btn.textContent = '生成中…';
-  try { await api('POST', '/api/projects/' + project.id + '/gen/outline', {}); project = await api('GET', '/api/projects/' + project.id); renderOutline(); renderChapterList(); toast('大纲已生成'); }
-  catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成分卷大纲 + 前 30 章细纲'; }
+  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/outline', {}); project = await api('GET', '/api/projects/' + project.id); renderOutline(); renderChapterList(); toast('大纲已生成/补全' + (r.report?.message ? '：' + r.report.message : '')); }
+  catch (e) { try { project = await api('GET', '/api/projects/' + project.id); renderOutline(); renderChapterList(); } catch { /* 刷新失败保留原显示 */ } toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成分卷大纲 + 前 30 章细纲'; }
 };
 
 // ---------- 章节关 ----------
