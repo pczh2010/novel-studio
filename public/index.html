@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>AI 小说创作台</title>
-<link rel="stylesheet" href="/style.css?v=20261231-titlestyle2">
+<link rel="stylesheet" href="/style.css?v=20261231-nextbatch">
 </head>
 <body>
 <div id="app" class="list-mode">
@@ -130,13 +130,14 @@
           <div class="actions" style="margin:0 0 10px">
             <button class="primary" id="btnGenOutline">生成分卷大纲 + 前 30 章细纲</button>
             <button id="btnBatchPlans">一键补齐细纲与标题</button>
+            <button class="primary" id="btnNextPlans">继续生成下一批细纲</button>
             <span class="hint">需要先有设定集</span>
           </div>
           <div id="volumeList"></div>
         </div>
         <div class="section">
           <h2>章节细纲 <span class="hint">点击章节进入编辑；标题/事件/冲突/钩子均可改</span></h2>
-          <div class="actions" style="margin:0 0 10px"><button class="small" id="btnAddChapter">+ 手动新建章节</button></div>
+          <div class="actions" style="margin:0 0 10px"><button class="small" id="btnAddChapter">+ 手动新建章节</button> <button class="small primary" id="btnNextPlans2">继续生成下一批细纲</button> <span class="hint" id="nextPlansHint"></span></div>
           <div id="planList"></div>
         </div>
       </div>
@@ -153,6 +154,7 @@
             <button id="btnGenPlan">生成细纲</button>
             <button class="primary" id="btnGenChapter">生成本章</button>
             <button id="btnBatch10">一次生成10章</button>
+            <button id="btnNextPlans3">继续生成下一批细纲</button>
             <button id="btnCheck">质量检查</button>
             <button id="btnRewriteParas">一键重写问题段落</button>
             <button id="btnConfirm" class="small">确认本章 →</button>
@@ -214,6 +216,6 @@
 <div id="modalRoot"></div>
 <div class="toast-wrap" id="toastRoot"></div>
 
-<script src="/app.js?v=20261231-stackfix"></script>
+<script src="/app.js?v=20261231-nextbatch"></script>
 </body>
 </html>
