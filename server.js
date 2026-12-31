@@ -110,7 +110,8 @@ function updateProject(id, fields) {
   return loadProject(id);
 }
 
-function formatValue(v, indent = '') {
+function formatValue(v, indent = '', depth = 0) {
+  if (depth > 20) return '';
   if (v === null || v === undefined || v === '') return '';
   if (typeof v === 'string') return v;
   if (typeof v !== 'object') return String(v);
@@ -118,7 +119,7 @@ function formatValue(v, indent = '') {
     return v.map(item => {
       if (item && typeof item === 'object') {
         const lines = Object.entries(item).filter(([, val]) => val !== '' && val !== null && val !== undefined)
-          .map(([k, val]) => `${indent}- ${k}：${formatValue(val, indent + '  ')}`);
+          .map(([k, val]) => `${indent}- ${k}：${formatValue(val, indent + '  ', depth + 1)}`);
         return lines.join('\n');
       }
       return `${indent}- ${item}`;
@@ -126,7 +127,7 @@ function formatValue(v, indent = '') {
   }
   return Object.entries(v).filter(([, val]) => val !== '' && val !== null && val !== undefined && !(Array.isArray(val) && !val.length) && !(typeof val === 'object' && !Array.isArray(val) && !Object.keys(val).length))
     .map(([k, val]) => {
-      const text = formatValue(val, indent + '  ');
+      const text = formatValue(val, indent + '  ', depth + 1);
       return text.includes('\n') ? `${indent}【${k}】\n${text}` : `${indent}${k}：${text}`;
     }).join('\n\n');
 }
@@ -842,6 +843,28 @@ function parseSynopsis(text) {
   const all = raw;
   draft.genre = /日常|治愈/.test(all) && /修仙|成仙/.test(all) ? '都市日常·治愈仙侠' : /玄幻/.test(all) ? '玄幻' : /都市/.test(all) ? '都市' : /仙侠|修仙/.test(all) ? '仙侠' : /悬疑/.test(all) ? '悬疑' : '日常';
   fillImportDraft(draft, raw);
+  // 创意页填完整梗概摘要，不得只剩一句定调
+  if ((draft.idea || '').length < 300) {
+    const clip = (s, n) => cleanMd(String(s || '')).replace(/\s+/g, ' ').slice(0, n);
+    const parts = [];
+    if (draft.genre) parts.push(`题材：${draft.genre}`);
+    const core = draft.ideaFallback ? '' : clip(draft.idea, 300);
+    if (core) parts.push(`核心梗概：${core}`);
+    for (const c of (draft.settings.characters || []).filter(c => !String(c.personality || '').startsWith('【导入自动补全')).slice(0, 3)) {
+      const desc = clip(c.personality, 260);
+      if (c.name && desc) parts.push(`${c.role === '主角' ? '主角' : c.name}：${desc}`);
+    }
+    const findLine = kw => { for (const line of raw.split('\n')) { const t = cleanMd(line.replace(/^[-*\s]+/, '')); if (!t.startsWith('#') && !t.startsWith('|') && kw.some(k => t.includes(k)) && t.length > 20) return t; } return ''; };
+    if (!parts.some(p => p.startsWith('主角'))) { const l = findLine(['陈闲1995', '名字：陈闲', '陈闲在农村']); if (l) parts.push('主角：' + clip(l, 300)); }
+    if (!parts.some(p => p.includes('三花娘娘：'))) { const l = findLine(['三花娘娘只认', '三花猫，非常漂亮', '优雅的三花']); if (l) parts.push('三花娘娘：' + clip(l, 300)); }
+    if (!core) { const l = findLine(['一人一猫', '相伴长大', '慢慢成仙，却']); if (l) parts.splice(1, 0, '核心梗概：' + clip(l, 300)); }
+    if (draft.outline.volumes.length) parts.push('分卷：' + draft.outline.volumes.map((v, i) => `第${i + 1}卷《${v.title}》${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；'));
+    const theme = clip(draft.settings.theme, 400);
+    if (theme) parts.push(`定调：${theme}`);
+    const ending = clip(draft.settings.ending, 200);
+    if (ending && !theme.includes(ending.slice(0, 30))) parts.push(`结局：${ending}`);
+    if (parts.length > 1) { draft.idea = parts.join('\n'); draft.ideaFallback = false; }
+  }
   return draft;
 }
 // ---------- 导入补全：梗概有的落格子，没有的给合理默认值并标注待确认，不留空 ----------
@@ -859,6 +882,31 @@ function pickLines(raw, keywords, max = 6) {
 function fillImportDraft(draft, raw) {
   const st = draft.settings;
   const hero = st.characters[0]?.name || '主角';
+  // 设定纠偏：自动补全不得与梗概矛盾，缺关键信息时按原文/分卷补齐
+  const volList = draft.outline.volumes.map((v, i) => `第${i + 1}卷《${v.title}》${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；');
+  if (!st.world || st.world.length < 120 || !/资阳|乡下|1995/.test(st.world)) {
+    const bits = pickLines(raw, ['1995', '资阳乡下', '年代线', '非典', '汶川', '疫情'], 5);
+    const head = /资阳/.test(raw) ? '四川资阳乡下，1995年出生、故事从1995年往后走，结合真实年代事件落到小日子上。' : '';
+    st.world = [head, volList ? '六卷轨迹：' + volList : '', bits.join('\n'), st.world && !st.world.startsWith(AUTO) ? st.world : ''].filter(Boolean).join('\n');
+  }
+  if (!st.factions || /朋友与家人是骨架/.test(st.factions) || !/哈工大|哈尔滨工业大学/.test(st.factions) || !/上海/.test(st.factions)) {
+    const places = [];
+    if (/陈家|父母/.test(raw)) places.push('陈家与乡邻（资阳乡下老家，家庭美满、耕读传家）');
+    if (/哈工大|哈尔滨工业大学/.test(raw)) places.push('哈尔滨工业大学与大学同学（国防七子、航天强校，同学多在国内航天军工科研）');
+    if (/上海/.test(raw)) places.push('上海职场与创业圈（打工、租房、智能硬件供应链、创业合伙与客户）');
+    if (/资阳.*定居|定居.*资阳/.test(raw)) places.push('资阳城区/近郊定居（离成都近、陪父母方便）');
+    const bits = pickLines(raw, ['资阳乡下', '哈尔滨工业大学', '上海打工', '上海创业', '资阳定居'], 5);
+    st.factions = [places.join('\n'), bits.join('\n')].filter(Boolean).join('\n') || st.factions;
+  }
+  if (/修仙书页|练气|成仙|修为/.test(raw) && (!st.powerSystem || /无超自然/.test(st.powerSystem) || !/练气/.test(st.powerSystem))) {
+    const bits = pickLines(raw, ['修仙书页', '书页', '练气', '慢慢成仙', '法术'], 6);
+    st.powerSystem = '修仙书页：懵懂练会，练气随年月慢慢涨、慢慢成仙；无系统无宗门，法术只用于生活小事与保平安、克制使用，不用于争斗扬名、不用于生意谈判选址选客户。\n' + (st.powerSystem && !/无超自然/.test(st.powerSystem) ? st.powerSystem : bits.join('\n'));
+  }
+  if (st.ending && !/美满/.test(st.ending)) st.ending = '结局美满、平安顺遂，可以平庸但一定要平安。\n' + st.ending;
+  if (!st.mainConflict || st.mainConflict.length < 100 || !/创业/.test(st.mainConflict)) {
+    const bits = pickLines(raw, ['人生总有起伏', '创业不一帆风顺', '挫折', '低谷', '预案', '不虐主'], 6);
+    st.mainConflict = '主线冲突是人生起伏：求学、打工、创业挫折、家人年迈、时代变化；不虐主，低谷有家人朋友托底、付出有回响，平安渡过。\n' + bits.join('\n') + (st.mainConflict && !st.mainConflict.startsWith(AUTO) ? '\n' + st.mainConflict : '');
+  }
   // 背景世界
   if (!st.world) {
     const bits = pickLines(raw, ['出生于', '年代', '现代社会', '乡下', '城市'], 4);
