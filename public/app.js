@@ -231,8 +231,8 @@ function renderOutline() {
 }
 $('#btnBatchPlans') && ($('#btnBatchPlans').onclick = async () => {
   const btn = $('#btnBatchPlans'); btn.disabled = true; btn.textContent = '批量补细纲中…';
-  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/plans_batch', {}); project = r.project; renderOutline(); renderChapterList(); toast('已补细纲草稿：第' + (r.filled.join('、') || '无')); }
-  catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '一键补齐空细纲草稿'; }
+  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/plans_batch', {}); project = r.project; renderOutline(); renderChapterList(); toast('已补细纲草稿：第' + (r.filled.join('、') || '无') + '；补具体标题 ' + ((r.titlesFilled || []).length) + ' 章'); }
+  catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '一键补齐细纲与标题'; }
 });
 $('#btnGenOutline').onclick = async () => {
   if (!project.settings || !Object.keys(project.settings).length) return toast('请先生成设定集', true);
