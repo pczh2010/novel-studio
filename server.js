@@ -328,6 +328,16 @@ function checkProject(project, num){
     if(!due && f.desc) add('info','伏笔',`伏笔「${f.desc}」未填计划回收章`);
   }
   for (const ch of targets) if((ch.content||'').trim()) issues.push(...postCheck(project, ch.num));
+  // 同类提示合并计数，不逐章刷屏：同级别同类型同模板只留一条，注明涉及章节
+  const merged=[]; const seenIssue=new Map();
+  for(const it of issues){
+    const key=it.level+'|'+it.type+'|'+String(it.msg).replace(/第\d+章/g,'第N章').replace(/第\d+段/g,'第N段').replace(/×\d+/g,'×N').replace(/\d+%/g,'N%').replace(/重叠\d+/g,'重叠N');
+    const prevIt=seenIssue.get(key);
+    if(prevIt){ (prevIt.chapters ||= [prevIt.chapter].filter(Boolean)); if(it.chapter && !prevIt.chapters.includes(it.chapter)) prevIt.chapters.push(it.chapter); prevIt.count=(prevIt.count||1)+1; }
+    else { seenIssue.set(key,it); merged.push(it); }
+  }
+  for(const it of merged) if(it.count>1) it.msg+=`（共${it.count}处${it.chapters?.length?'，第'+it.chapters.join('、')+'章':''}）`;
+  issues.length=0; issues.push(...merged);
   const summary={error:issues.filter(i=>i.level==='error').length,warn:issues.filter(i=>i.level==='warn').length,info:issues.filter(i=>i.level==='info').length};
   summary.verdict = summary.error? '不通过' : summary.warn? '警告' : '通过';
   return {issues, summary, charStats:charStats(project), maxWritten};
@@ -351,22 +361,31 @@ function postCheck(project, num){
         add('warn','一致性',`「${st.name}」状态表位置「${st.location}」在本章未出现且无移动交代，确认是否瞬移`,null,'补一句移动交代，或更新状态表位置');
     }
   }
-  // 连贯：上章钩子是否接住
-  if(prev?.plan?.hook){
-    const hookWords=String(prev.plan.hook).replace(/[，。！？、；：「」""\s]/g,'');
-    const keys=[]; for(let i=0;i+3<=hookWords.length;i+=3) keys.push(hookWords.slice(i,i+3));
+  // 连贯：只查真断裂。日常治愈文每章一件小事、自然换场是常态，放宽；
+  // 细纲钩子里的元话术（导入补全/留余味引小事等）是写作提示，不是正文必须回扣的内容
+  const daily=/日常|治愈|种田|慢生活|轻喜剧|田园/.test(JSON.stringify([project.genre,project.idea,project.settings?.theme,project.settings?.rhythm].filter(Boolean)));
+  const hookRaw=String(prev?.plan?.hook||'');
+  const hookConcrete=hookRaw
+    .replace(/【[^】]*】/g,'')
+    .replace(/结尾留一点余味或小钩子|引出下一件小事|留一点余味|留个小钩子|章末钩子|钩子|待确认|导入自动补全/g,'')
+    .replace(/[，。！？、；：「」""\s]/g,'');
+  if(hookConcrete.length>=8){
+    const keys=[]; for(let i=0;i+3<=hookConcrete.length;i+=3) keys.push(hookConcrete.slice(i,i+3));
     const head=ch.content.slice(0,600);
-    if(keys.length && !keys.some(k=>head.includes(k)))
-      add('warn','连贯',`本章开头600字未接住上章钩子「${prev.plan.hook}」`,1,'开头回扣上章钩子的关键人/事/物');
+    // 只有具体悬念（谁/突然/电话/敲门等）未接才算问题；日常文降为提示，非日常才警告
+    const suspense=/谁|突然|电话|敲门|门外|失踪|秘密|真相|危险|出事/.test(hookRaw);
+    if(keys.length && !keys.some(k=>head.includes(k)) && suspense)
+      add(daily?'info':'warn','连贯',`本章开头未接住上章具体悬念「${hookRaw.slice(0,40)}」`,1,'开头回扣上章悬念的关键人/事/物');
   }
   if(prev?.content){
-    const prevTail=prev.content.slice(-200), head=ch.content.slice(0,200);
-    const sceneWords=['第二天','次日','翌日','与此同时','另一边','回到','来到','清晨','夜里','傍晚'];
-    if(!sceneWords.some(w=>head.includes(w))){ 
-      const a=ngrams(prevTail,6), b=ngrams(head,6);
-      const overlap=[...b].filter(x=>a.has(x)).length/Math.max(1,b.size);
-      if(overlap<0.02) add('info','连贯','与上章结尾衔接弱（无时间/场景交代且文本重叠低）',1,'加一句时间或场景过渡');
-    }
+    const prevTail=prev.content.slice(-200), head=ch.content.slice(0,300);
+    const sceneWords=['第二天','次日','翌日','与此同时','另一边','回到','来到','清晨','夜里','傍晚','早上','中午','下午','晚上','周末','几天后','后来','这天','那天','饭后','睡前','醒来','出门','回家','院子','厨房','学校','路上'];
+    // 真断裂：上章结尾话说一半/对话未闭合，本章开头无时间场景交代且人物全换
+    const unfinished=/[“「『][^”」』]*$/.test(prevTail.trim()) || /[，、：；…—]$/.test(prevTail.trim());
+    const prevNames=(project.settings?.characters||[]).map(c=>c.name).filter(n=>n&&prevTail.includes(n));
+    const headHasPerson=prevNames.some(n=>head.includes(n)) || /他|她|我/.test(head.slice(0,80));
+    if(unfinished && !sceneWords.some(w=>head.includes(w)) && !headHasPerson)
+      add('warn','连贯','与上章真断裂：上章结尾未收束，本章开头无时间/场景/人物交代',1,'开头补一句时间或场景过渡，接住上章未完的话');
   }
   // 重复：段落/句式与前文章节比对（8字片段重叠率）
   const prevChapters=project.chapters.filter(c=>c.num<num&&(c.content||'').trim()).slice(-20);
