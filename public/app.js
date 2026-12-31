@@ -33,6 +33,23 @@ let stage = 'idea';
 let currentNum = null;
 let streaming = false;
 let dirty = {};
+function setProject(r) {
+  const next = (r && r.project && typeof r.project === 'object') ? r.project : r;
+  if (!next || typeof next !== 'object' || (next.ok === true && !next.id)) return project;
+  const merged = { ...(project || {}), ...next };
+  if (!Array.isArray(merged.chapters)) merged.chapters = Array.isArray(project?.chapters) ? chaptersOf() : [];
+  merged.settings = merged.settings && typeof merged.settings === 'object' ? merged.settings : {};
+  if (!Array.isArray(merged.settings.characters)) merged.settings.characters = [];
+  merged.outline = merged.outline && typeof merged.outline === 'object' ? merged.outline : {};
+  if (!Array.isArray(merged.outline.volumes)) merged.outline.volumes = [];
+  merged.style = merged.style && typeof merged.style === 'object' ? merged.style : {};
+  merged.state = merged.state && typeof merged.state === 'object' ? merged.state : {};
+  if (!Array.isArray(merged.state.characters)) merged.state.characters = [];
+  if (!Array.isArray(merged.state.timeline)) merged.state.timeline = [];
+  merged.stageLocks = merged.stageLocks && typeof merged.stageLocks === 'object' ? merged.stageLocks : {};
+  project = merged; return project;
+}
+const chaptersOf = () => (Array.isArray(project?.chapters) ? chaptersOf() : []);
 
 // ---------- 视图切换 ----------
 function showView(name) {
@@ -88,7 +105,7 @@ $('#btnNewProject').onclick = () => modal('新建作品', `
 async function openProject(id) {
   try {
     const prevId = project?.id;
-    project = await api('GET', '/api/projects/' + id);
+    setProject(await api('GET', '/api/projects/' + id));
     if (prevId !== id) { stage = project.status && ['idea','setting','outline','chapter'].includes(project.status) ? project.status : 'idea'; currentNum = null; dirty = {}; }
     showView('project');
     renderAll();
@@ -99,18 +116,18 @@ function renderAll() {
   $('#btnExport').onclick = () => location.href = '/api/projects/' + project.id + '/export';
   $('#btnExportAll').onclick = () => location.href = '/api/projects/' + project.id + '/export-all';
   renderStageBar(); renderIdea(); renderSetting(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
-  if (currentNum && !project.chapters.find(c => c.num === currentNum)) currentNum = null;
-  if (!currentNum && project.chapters.length) currentNum = project.chapters[0].num;
-  const emptyHint = $('#chapterEmptyHint'); if (emptyHint) emptyHint.classList.toggle('hidden', project.chapters.length > 0);
+  if (currentNum && !chaptersOf().find(c => c.num === currentNum)) currentNum = null;
+  if (!currentNum && chaptersOf().length) currentNum = chaptersOf()[0].num;
+  const emptyHint = $('#chapterEmptyHint'); if (emptyHint) emptyHint.classList.toggle('hidden', chaptersOf().length > 0);
   if (currentNum) renderChapter(currentNum); else { $('#chapterEditor').classList.add('hidden'); }
-  if (!project.chapters.length) { $('#chapterEditor').classList.add('hidden'); }
+  if (!chaptersOf().length) { $('#chapterEditor').classList.add('hidden'); }
 }
 function renderStageBar() {
   $$('#stageBar button').forEach(b => { const s = b.dataset.stage; b.classList.toggle('active', s === stage); const order = ['idea', 'setting', 'outline', 'chapter']; const po = ['idea', 'setting', 'outline', 'chapter'].indexOf(project.status); b.classList.toggle('done', order.indexOf(s) < po); });
   $$('.stage').forEach(el => el.classList.toggle('hidden', el.id !== 'stage-' + stage));
   if (stage === 'chapter') { $('#chapterEditor').classList.toggle('hidden', !currentNum); }
 }
-$$('#stageBar button').forEach(b => b.onclick = () => { stage = b.dataset.stage; renderStageBar(); if (stage === 'chapter' && !currentNum && project.chapters.length) { currentNum = project.chapters[0].num; renderChapter(currentNum); } });
+$$('#stageBar button').forEach(b => b.onclick = () => { stage = b.dataset.stage; renderStageBar(); if (stage === 'chapter' && !currentNum && chaptersOf().length) { currentNum = chaptersOf()[0].num; renderChapter(currentNum); } });
 
 // ---------- 创意关 ----------
 function renderIdea() {
@@ -118,13 +135,13 @@ function renderIdea() {
   $('#ideaCards').innerHTML = '';
 }
 $('#btnSaveIdea').onclick = async () => {
-  try { project = await api('PUT', '/api/projects/' + project.id, { genre: $('#ideaGenre').value.trim(), idea: $('#ideaText').value.trim(), target_words: Number($('#ideaWords').value) || 2500 }); toast('已保存'); }
+  try { setProject(await api('PUT', '/api/projects/' + project.id, { genre: $('#ideaGenre').value.trim(), idea: $('#ideaText').value.trim(), target_words: Number($('#ideaWords').value) || 2500 })); toast('已保存'); }
   catch (e) { toast('保存失败：' + e.message, true); }
 };
 $('#btnGenIdeas').onclick = async () => {
   const btn = $('#btnGenIdeas'); btn.disabled = true; btn.textContent = '生成中…';
   try {
-    project = await api('PUT', '/api/projects/' + project.id, { genre: $('#ideaGenre').value.trim(), idea: $('#ideaText').value.trim(), target_words: Number($('#ideaWords').value) || 2500 });
+    setProject(await api('PUT', '/api/projects/' + project.id, { genre: $('#ideaGenre').value.trim(), idea: $('#ideaText').value.trim(), target_words: Number($('#ideaWords').value) || 2500 }));
     const list = await api('POST', '/api/projects/' + project.id + '/gen/ideas', {});
     const root = $('#ideaCards'); root.innerHTML = '<div class="label" style="margin-top:14px">AI 给出的三个创意（点击选用）</div>';
     list.forEach(it => {
@@ -180,24 +197,24 @@ async function regenSettingItem(key) {
   const btn = $('.regen[data-key="' + key + '"]'); btn.disabled = true;
   try {
     const r = await api('POST', '/api/projects/' + project.id + '/gen/setting_item', { key });
-    project = await api('GET', '/api/projects/' + project.id); renderSetting(); renderRight(); toast('已重生成');
+    setProject(await api('GET', '/api/projects/' + project.id)); renderSetting(); renderRight(); toast('已重生成');
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 }
 $('#btnGenSetting').onclick = async () => {
   const btn = $('#btnGenSetting'); btn.disabled = true; btn.textContent = '生成中…';
-  try { await api('POST', '/api/projects/' + project.id + '/gen/setting', {}); project = await api('GET', '/api/projects/' + project.id); renderSetting(); renderRight(); toast('设定集已生成'); }
+  try { await api('POST', '/api/projects/' + project.id + '/gen/setting', {}); setProject(await api('GET', '/api/projects/' + project.id)); renderSetting(); renderRight(); toast('设定集已生成'); }
   catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成完整设定集'; }
 };
 $('#btnSaveSetting').onclick = async () => {
   // 收集文本域
   $$('#settingFields textarea[data-field]').forEach(t => project.settings[t.dataset.field] = t.value);
-  try { project = await api('PUT', '/api/projects/' + project.id, { settings: project.settings }); }
+  try { setProject(await api('PUT', '/api/projects/' + project.id, { settings: project.settings })); }
   catch (e) { return toast('保存失败：' + e.message, true); }
   $('#settingSaved').textContent = '已保存 ' + new Date().toLocaleTimeString();
   renderRight(); Object.keys(dirty).filter(k => k.startsWith('setting.')).forEach(k => delete dirty[k]);
   if (project.outline?.chapters?.length) toast('设定已变更，建议检查大纲与已生成章节是否受影响', false);
 };
-$('#btnLockSetting').onclick = async () => { try { const v = !project.stageLocks?.setting; project = await api('PUT', '/api/projects/' + project.id, { stageLocks: { ...(project.stageLocks || {}), setting: v } }); renderSetting(); toast(v ? '设定已锁定' : '已解除锁定'); } catch (e) { toast(e.message, true); } };
+$('#btnLockSetting').onclick = async () => { try { const v = !project.stageLocks?.setting; setProject(await api('PUT', '/api/projects/' + project.id, { stageLocks: { ...(project.stageLocks || {}), setting: v } })); renderSetting(); toast(v ? '设定已锁定' : '已解除锁定'); } catch (e) { toast(e.message, true); } };
 
 // ---------- 文风 ----------
 function renderStyle() {
@@ -207,12 +224,12 @@ function renderStyle() {
   $('#rightStyle').innerHTML = st.features ? `<b>${esc(st.authors || '样本')}</b><div class="muted" style="font-size:12px">${esc(st.features.slice(0, 160))}…</div>` : '<div class="empty">未设置</div>';
 }
 async function genStyle(body) {
-  try { project = await api('POST', '/api/projects/' + project.id + '/gen/style', body); renderStyle(); toast('文风档案已生成'); }
+  try { setProject(await api('POST', '/api/projects/' + project.id + '/gen/style', body)); renderStyle(); toast('文风档案已生成'); }
   catch (e) { toast(e.message, true); }
 }
 $('#btnStyleAuthor').onclick = () => { const a = $('#styleAuthors').value.trim(); if (!a) return toast('请输入作者名', true); genStyle({ mode: 'author', authors: a }); };
 $('#btnStyleSample').onclick = () => { const s = $('#styleSample').value.trim(); if (s.length < 200) return toast('样本太短，建议 1000 字以上', true); genStyle({ mode: 'sample', sample: s }); };
-$('#btnStyleClear').onclick = async () => { project = await api('PUT', '/api/projects/' + project.id, { style: {} }); renderStyle(); toast('已清除'); };
+$('#btnStyleClear').onclick = async () => { setProject(await api('PUT', '/api/projects/' + project.id, { style: {} })); renderStyle(); toast('已清除'); };
 
 // ---------- 大纲关 ----------
 function renderOutline() {
@@ -221,8 +238,8 @@ function renderOutline() {
   if (!(o.volumes || []).length) { vl.innerHTML = '<p class="muted">尚未生成大纲。</p>'; }
   (o.volumes || []).forEach(v => { const d = document.createElement('div'); d.className = 'card'; d.style.border = '1px solid var(--line)'; d.style.padding = '10px'; d.style.marginBottom = '8px'; d.style.borderRadius = '8px'; d.innerHTML = `<b>第 ${esc(v.index)} 卷 ${esc(v.title)}</b><div style="font-size:13px;white-space:pre-wrap">${esc(v.summary)}</div>`; vl.appendChild(d); });
   const pl = $('#planList'); pl.innerHTML = '';
-  if (!project.chapters.length) { pl.innerHTML = '<p class="muted">尚未生成细纲。</p>'; return; }
-  project.chapters.forEach(c => {
+  if (!chaptersOf().length) { pl.innerHTML = '<p class="muted">尚未生成细纲。</p>'; return; }
+  chaptersOf().forEach(c => {
     const row = document.createElement('div'); row.className = 'chapter-item';
     const planLen=[c.plan?.core,c.plan?.conflict,c.plan?.hook].filter(Boolean).join('').replace(/\s/g,'').length; row.innerHTML = `<span class="num">${c.num}</span><span class="t">${esc(c.title || '（未命名）')}${planLen<60?' <b style="color:#c0392b">细纲不足</b>':''}</span><span class="st ${c.status}">${{ planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status}</span>`;
     row.onclick = () => { if (dirty.chapter && c.num !== currentNum && !confirm('当前章节有未保存修改，切换将丢失。确定切换？')) return; stage = 'chapter'; currentNum = c.num; renderStageBar(); renderChapter(c.num); };
@@ -231,21 +248,21 @@ function renderOutline() {
 }
 $('#btnBatchPlans') && ($('#btnBatchPlans').onclick = async () => {
   const btn = $('#btnBatchPlans'); btn.disabled = true; btn.textContent = '批量补细纲中…';
-  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/plans_batch', {}); project = r.project; renderOutline(); renderChapterList(); toast('已补细纲草稿：第' + (r.filled.join('、') || '无') + '；补具体标题 ' + ((r.titlesFilled || []).length) + ' 章'); }
+  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/plans_batch', {}); setProject(r); renderOutline(); renderChapterList(); toast('已补细纲草稿：第' + (r.filled.join('、') || '无') + '；补具体标题 ' + ((r.titlesFilled || []).length) + ' 章'); }
   catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '一键补齐细纲与标题'; }
 });
 $('#btnGenOutline').onclick = async () => {
   if (!project.settings || !Object.keys(project.settings).length) return toast('请先生成设定集', true);
   const btn = $('#btnGenOutline'); btn.disabled = true; btn.textContent = '生成中…';
-  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/outline', {}); project = await api('GET', '/api/projects/' + project.id); renderOutline(); renderChapterList(); toast('大纲已生成/补全' + (r.report?.message ? '：' + r.report.message : '')); }
-  catch (e) { try { project = await api('GET', '/api/projects/' + project.id); renderOutline(); renderChapterList(); } catch { /* 刷新失败保留原显示 */ } toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成分卷大纲 + 前 30 章细纲'; }
+  try { const r = await api('POST', '/api/projects/' + project.id + '/gen/outline', {}); setProject(await api('GET', '/api/projects/' + project.id)); renderOutline(); renderChapterList(); toast('大纲已生成/补全' + (r.report?.message ? '：' + r.report.message : '')); }
+  catch (e) { try { setProject(await api('GET', '/api/projects/' + project.id)); renderOutline(); renderChapterList(); } catch { /* 刷新失败保留原显示 */ } toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成分卷大纲 + 前 30 章细纲'; }
 };
 
 // ---------- 章节关 ----------
 function renderChapterList() {
   const root = $('#chapterList'); root.innerHTML = '';
-  if (!project.chapters.length) { root.innerHTML = '<p class="muted" style="padding:8px">生成大纲后出现章节</p>'; return; }
-  project.chapters.forEach(c => {
+  if (!chaptersOf().length) { root.innerHTML = '<p class="muted" style="padding:8px">生成大纲后出现章节</p>'; return; }
+  chaptersOf().forEach(c => {
     const d = document.createElement('div'); d.className = 'chapter-item' + (c.num === currentNum ? ' active' : '');
     d.innerHTML = `<span class="num">${c.num}</span><span class="t">${esc(c.title || '（未命名）')}</span><span class="st ${c.status}">${{ planned: '○', draft: '✎', confirmed: '✓' }[c.status] || ''}</span>`;
     d.onclick = () => { if (dirty.chapter && c.num !== currentNum && !confirm('当前章节有未保存修改，切换将丢失。确定切换？')) return; currentNum = c.num; stage = 'chapter'; renderStageBar(); renderChapter(c.num); };
@@ -253,11 +270,11 @@ function renderChapterList() {
   });
 }
 function renderChapter(num) {
-  const c = project.chapters.find(x => x.num === num); if (!c) return;
+  const c = chaptersOf().find(x => x.num === num); if (!c) return;
   $('#chapterEditor').classList.remove('hidden');
   $('#chNum').textContent = '第 ' + c.num + ' 章'; $('#chTitle').value = c.title || '';
   $('#chCore').value = c.plan?.core || ''; $('#chConflict').value = c.plan?.conflict || ''; $('#chHook').value = c.plan?.hook || '';
-  if($('#chActive')){$('#chActive').value=c.plan?.activeChoice||'';$('#chStoryTime').value=c.plan?.storyTime||'';$('#chCountdown').value=c.plan?.countdown||'';}
+  const plan=c.plan&&typeof c.plan==='object'?c.plan:{}; if($('#chActive'))$('#chActive').value=plan.activeChoice||''; if($('#chStoryTime'))$('#chStoryTime').value=plan.storyTime||''; if($('#chCountdown'))$('#chCountdown').value=plan.countdown||'';
   $('#chContent').value = c.content || ''; $('#chWords').textContent = countWords(c.content) + ' 字';
   $('#chStatus').textContent = { planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status;
   $('#chStatus').className = 'badge ' + (c.status === 'confirmed' ? 'ok' : c.status === 'draft' ? 'warn' : '');
@@ -270,18 +287,18 @@ $('#chTitle').oninput = $('#chContent').oninput = () => { dirty.chapter = true; 
 ['#chCore', '#chConflict', '#chHook'].forEach(sel => $(sel).oninput = () => { dirty.chapter = true; });
 $('#btnSaveChapter').onclick = async () => {
   if (!currentNum) return;
-  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(project.chapters.find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
-  try { project = await api('PUT', '/api/projects/' + project.id + '/chapters', body); } catch (e) { return toast('保存失败：' + e.message, true); }
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(chaptersOf().find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
+  try { setProject(await api('PUT', '/api/projects/' + project.id + '/chapters', body)); } catch (e) { return toast('保存失败：' + e.message, true); }
   dirty.chapter = false; renderChapter(currentNum); renderChapterList(); toast('已保存');
 };
 $('#btnGenPlan').onclick = async () => {
   if (!currentNum) return;
   const btn = $('#btnGenPlan'); btn.disabled = true;
-  try { project = await api('POST', '/api/projects/' + project.id + '/gen/chapter_plan', { num: currentNum }); renderChapter(currentNum); toast('细纲已生成'); }
+  try { setProject(await api('POST', '/api/projects/' + project.id + '/gen/chapter_plan', { num: currentNum })); renderChapter(currentNum); toast('细纲已生成'); }
   catch (e) { toast(e.message, true); } finally { btn.disabled = false; }
 };
 $('#btnGenChapter').onclick = () => {
-  const c = project.chapters.find(x => x.num === currentNum);
+  const c = chaptersOf().find(x => x.num === currentNum);
   if (c && (c.content || '').trim()) modal('生成本章', '本章已有正文，生成将覆盖。确定？', [{ label: '取消' }, { label: '覆盖生成', primary: true, onClick: (bg, close) => { close(); generateChapter('write'); } }]);
   else generateChapter('write');
 };
@@ -297,28 +314,28 @@ async function generateChapter(mode) {
     if (mode === 'append') {
       // 续写：把当前正文末尾作为上文，由后端按「续写模式」生成
       const r = await api('POST', '/api/projects/' + project.id + '/gen/chapter', { num: currentNum, mode: 'append' });
-      project = r;
+      setProject(r);
     } else {
-      project = await api('POST', '/api/projects/' + project.id + '/gen/chapter', { num: currentNum });
+      setProject(await api('POST', '/api/projects/' + project.id + '/gen/chapter', { num: currentNum }));
     }
     dirty.chapter = false; renderChapter(currentNum); renderChapterList(); toast('正文已生成，请审阅后确认');
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成本章'; ['btnRewrite','btnAppend','btnBatch10','btnGenPlan'].forEach(id => { const b = $('#'+id); if (b) b.disabled = false; }); if (currentNum) renderChapter(currentNum); $('#streamBox').classList.add('hidden'); }
 }
 async function saveChapterSilent() {
-  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(project.chapters.find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
-  project = await api('PUT', '/api/projects/' + project.id + '/chapters', body); dirty.chapter = false;
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(chaptersOf().find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
+  setProject(await api('PUT', '/api/projects/' + project.id + '/chapters', body)); dirty.chapter = false;
 }
 $('#btnConfirm').onclick = async () => {
   if (!currentNum) return;
   const btn = $('#btnConfirm'); btn.disabled = true;
   try {
     await saveChapterSilent();
-    project = await api('POST', '/api/projects/' + project.id + '/confirm', { num: currentNum });
+    setProject(await api('POST', '/api/projects/' + project.id + '/confirm', { num: currentNum }));
     const stateOk = project.stateUpdated !== false;
     renderChapter(currentNum); renderChapterList(); renderRight(); renderState();
     toast(stateOk ? '已确认，人物状态与伏笔已更新' : '已确认，但状态更新失败：' + (project.stateError || '请检查模型设置'), !stateOk);
     // 自动跳到下一章
-    const next = project.chapters.find(c => c.num === currentNum + 1);
+    const next = chaptersOf().find(c => c.num === currentNum + 1);
     if (next) { currentNum = next.num; renderChapter(currentNum); }
   } catch (e) { toast(e.message, true); } finally { if (currentNum) renderChapter(currentNum); }
 };
@@ -338,14 +355,14 @@ $('#btnCheck') && ($('#btnCheck').onclick = async () => {
 $('#btnBatch10') && ($('#btnBatch10').onclick = async () => {
   if(!currentNum) return;
   const btn=$('#btnBatch10'); btn.disabled=true; btn.textContent='批量生成10章中…';
-  try { await saveChapterSilent(); project = await api('POST','/api/projects/'+project.id+'/gen/chapter_batch',{start:currentNum,count:10});
+  try { await saveChapterSilent(); setProject(await api('POST','/api/projects/'+project.id+'/gen/chapter_batch',{start:currentNum,count:10}));
     renderChapter(currentNum); renderChapterList(); renderCheck(project.check); toast('10章已生成，一致性检查报告见下方'); }
   catch(e){ toast(e.message,true); } finally { btn.disabled=false; btn.textContent='一次生成10章'; }
 });
 
 $('#btnRewriteParas') && ($('#btnRewriteParas').onclick = async () => {
   if(!currentNum) return; const btn=$('#btnRewriteParas'); btn.disabled=true; btn.textContent='按报告重写中…';
-  try { await saveChapterSilent(); project = await api('POST','/api/projects/'+project.id+'/gen/rewrite_paragraphs',{num:currentNum});
+  try { await saveChapterSilent(); setProject(await api('POST','/api/projects/'+project.id+'/gen/rewrite_paragraphs',{num:currentNum}));
     if(project.message) toast(project.message); renderChapter(currentNum); renderCheck(project.check); }
   catch(e){ toast(e.message,true); } finally { btn.disabled=false; btn.textContent='一键重写问题段落'; }
 });
@@ -385,7 +402,7 @@ function stateRow(obj, i, cols, arr) {
 $('#btnAddChar').onclick = () => { project.state.characters.push({ name: '', location: '', level: '', relations: '', items: '' }); renderState(); };
 $('#btnAddFore').onclick = () => { project.state.foreshadows.push({ desc: '', plantedChapter: currentNum || 1, planChapter: '' }); renderState(); };
 $('#btnAddTime').onclick = () => { project.state.timeline.push({ chapter: currentNum || 1, time: '', event: '' }); renderState(); };
-$('#btnSaveState').onclick = async () => { try { project = await api('PUT', '/api/projects/' + project.id, { state: project.state }); toast('状态已保存'); renderRight(); } catch (e) { toast('保存失败：' + e.message, true); } };
+$('#btnSaveState').onclick = async () => { try { setProject(await api('PUT', '/api/projects/' + project.id, { state: project.state })); toast('状态已保存'); renderRight(); } catch (e) { toast('保存失败：' + e.message, true); } };
 
 // ---------- 设置 ----------
 $('#btnSaveSettings').onclick = async () => {
@@ -463,7 +480,7 @@ function openImport(mode) {
             close(); toast('已导入创建《' + p.title + '》'); openProject(p.id);
           } else {
             const r = await api('POST', '/api/projects/' + project.id + '/import', { draft, selected });
-            project = r.project; close(); renderAll();
+            setProject(r); close(); renderAll();
             const rep = r.report;
             const lines = [
               rep.added.length ? '已追加：' + [...new Set(rep.added)].join('、') : '',
@@ -481,14 +498,14 @@ $('#btnImportNew').onclick = () => openImport('new');
 $('#btnImportAppend').onclick = () => { if (project) openImport('append'); };
 $('#btnAddChapter') && ($('#btnAddChapter').onclick = () => {
   if (!project) return;
-  const next = project.chapters.length ? Math.max(...project.chapters.map(c => c.num)) + 1 : 1;
+  const next = chaptersOf().length ? Math.max(...chaptersOf().map(c => c.num)) + 1 : 1;
   modal('手动新建章节', `<label>章节号</label><input type="number" id="acNum" value="${next}" min="1"><label>标题</label><input type="text" id="acTitle" placeholder="章节标题">`,
     [{ label: '取消' }, { label: '创建', primary: true, onClick: async (bg, close) => {
       try {
         const num = Number($('#acNum', bg).value);
         if (!Number.isInteger(num) || num < 1) return toast('章节号必须是正整数', true);
-        if (project.chapters.some(c => c.num === num)) return toast('第' + num + '章已存在', true);
-        project = await api('PUT', '/api/projects/' + project.id + '/chapters', { num, title: $('#acTitle', bg).value.trim(), plan: {}, content: '' });
+        if (chaptersOf().some(c => c.num === num)) return toast('第' + num + '章已存在', true);
+        setProject(await api('PUT', '/api/projects/' + project.id + '/chapters', { num, title: $('#acTitle', bg).value.trim(), plan: {}, content: '' }));
         close(); stage = 'chapter'; currentNum = num; renderAll(); toast('已创建第' + num + '章');
       } catch (e) { toast(e.message, true); }
     } }]);
