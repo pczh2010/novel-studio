@@ -156,7 +156,7 @@ $('#btnGenIdeas').onclick = async () => {
 // ---------- 设定关 ----------
 const SETTING_FIELDS = [
   ['world', '背景世界'], ['factions', '地图与势力'], ['powerSystem', '力量体系'],
-  ['mainConflict', '主线冲突'], ['pacing', '爽点节奏规划'], ['theme', '主题定调'], ['taboos', '避坑禁忌'], ['ending', '结尾定调'], ['notes', '设定档案备注（导入的未映射内容在这里）'],
+  ['mainConflict', '主线冲突'], ['pacing', '爽点节奏规划'], ['theme', '主题定调'], ['taboos', '避坑禁忌'], ['folkRules', '民俗规矩与常识禁忌（一行一条，如：养猫按规矩聘猫，下聘礼写纳猫契，聘完才住进家；生成时自动带入并检查）'], ['ending', '结尾定调'], ['notes', '设定档案备注（导入的未映射内容在这里）'],
   ['ledger', '数值账本（换算规则，一行一条，如：好感增量 -> 爱意采集 x1）'], ['bannedPhrases', '禁用句式黑名单（一行一条，留空用预置套话表）'],
 ];
 function renderSetting() {
@@ -472,7 +472,7 @@ function openImport(mode) {
       const vols = draft.outline.volumes || [], chars = draft.settings.characters || [];
       const fieldRows = [
         ['idea', '创意/梗概', draft.idea], ['genre', '题材', draft.genre],
-        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
+        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.folkRules && '民俗规矩', draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
         ['outline', '大纲分卷+前30章细纲', (vols.length ? vols.map(v => `${v.title}${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；') : '') + ((draft.chapterPlans || []).length ? `；细纲${draft.chapterPlans.length}章` : '')],
         ['style', '文风档案', draft.style.features ? (draft.style.authors || '已识别') : ''],
         ['foreshadows', '伏笔/状态/时间线', [draft.foreshadows.length && `伏笔${draft.foreshadows.length}条`, (draft.state?.characters || []).length && `人物状态${draft.state.characters.length}人`, (draft.state?.timeline || []).length && `时间线${draft.state.timeline.length}条`].filter(Boolean).join('、')],
