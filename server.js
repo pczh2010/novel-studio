@@ -52,6 +52,8 @@ CREATE TABLE IF NOT EXISTS app_settings (
 );
 `);
 
+// 子账号隔离：projects.owner，旧作品归主账号 wanfeng
+try { db.exec("ALTER TABLE projects ADD COLUMN owner TEXT NOT NULL DEFAULT 'wanfeng'"); } catch {}
 const parse = (s, fallback) => { try { return s ? JSON.parse(s) : fallback; } catch { return fallback; } };
 const now = () => new Date().toISOString();
 
@@ -72,7 +74,7 @@ function loadProject(id) {
   const p = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
   if (!p) return null;
   return {
-    id: p.id, title: p.title, idea: p.idea, genre: p.genre, target_words: p.target_words,
+    id: p.id, owner: p.owner || 'wanfeng', title: p.title, idea: p.idea, genre: p.genre, target_words: p.target_words,
     settings: parse(p.settings_json, {}), outline: parse(p.outline_json, {}),
     style: parse(p.style_json, {}), state: parse(p.state_json, emptyState()), status: p.status,
     stageLocks: parse(p.stage_locks_json, {}),
@@ -1377,6 +1379,12 @@ const json = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'applic
 
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.md': 'text/markdown; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
+function authUser(req) {
+  // Nginx basic auth 通过 X-Auth-User 传入；本地桌面版无此头，按主账号处理
+  const u = String(req.headers['x-auth-user'] || 'wanfeng').trim();
+  return u || 'wanfeng';
+}
+const isGuest = req => authUser(req) !== 'wanfeng';
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${HOST}`);
   const p = url.pathname;
@@ -1385,8 +1393,12 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       res.write(': connected\n\n'); sseClients.add(res); req.on('close', () => sseClients.delete(res)); return;
     }
-    if (p === '/api/settings' && req.method === 'GET') return json(res, 200, getSettings());
-    if (p === '/api/settings' && req.method === 'POST') { saveSettings(await readBody(req)); return json(res, 200, { ok: true }); }
+    if (p === '/api/settings' && req.method === 'GET') {
+      const cfg = getSettings();
+      if (isGuest(req)) return json(res, 200, { baseUrl: cfg.baseUrl || '', apiKey: '', hasApiKey: !!cfg.apiKey, model: cfg.model || '', chapterModel: cfg.chapterModel || '', temperature: cfg.temperature ?? 0.8, readonly: true, user: authUser(req) });
+      return json(res, 200, { ...cfg, readonly: false, user: authUser(req) });
+    }
+    if (p === '/api/settings' && req.method === 'POST') { if (isGuest(req)) return json(res, 403, { error: '权限不足：子账号只能使用已配置的 API，不能修改或复制密钥' }); saveSettings(await readBody(req)); return json(res, 200, { ok: true }); }
     if (p === '/api/test' && req.method === 'POST') {
       // 用一条极短的非流式请求验证接口地址、密钥与模型名
       const cfg = getSettings();
@@ -1408,28 +1420,34 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/projects/import' && req.method === 'POST') {
       const b = await readBody(req);
       const draft = b.draft || parseSynopsis(b.text || '');
-      const r = db.prepare('INSERT INTO projects(title, idea, genre, target_words, settings_json, outline_json, style_json, state_json, status) VALUES(?,?,?,?,?,?,?,?,?)')
+      const r = db.prepare('INSERT INTO projects(title, idea, genre, target_words, settings_json, outline_json, style_json, state_json, status, owner) VALUES(?,?,?,?,?,?,?,?,?,?)')
         .run(String(b.title || draft.title || '未命名作品').trim() || '未命名作品', draft.idea || '', draft.genre || '', Number(draft.target_words) || 2500,
           JSON.stringify(draft.settings || {}), JSON.stringify(draft.outline || {}), JSON.stringify(draft.style || {}),
           JSON.stringify({ characters: draft.state?.characters || [], foreshadows: draft.foreshadows || [], timeline: draft.state?.timeline || [] }),
-          draft.outline?.volumes?.length ? 'outline' : 'setting');
+          draft.outline?.volumes?.length ? 'outline' : 'setting', authUser(req));
       const newId = Number(r.lastInsertRowid);
       for (const cp of (draft.chapterPlans || [])) upsertChapter(newId, cp.num, { title: cp.title, plan: cp.plan, status: 'planned' });
       return json(res, 200, loadProject(newId));
     }
     if (p === '/api/projects' && req.method === 'GET') {
-      const rows = db.prepare("SELECT id, title, genre, status, updated_at, (SELECT COUNT(*) FROM chapters WHERE project_id = projects.id AND status = 'confirmed') AS done, (SELECT COALESCE(SUM(words),0) FROM chapters WHERE project_id = projects.id) AS words FROM projects ORDER BY updated_at DESC").all();
+      const rows = db.prepare("SELECT id, owner, title, genre, status, updated_at, (SELECT COUNT(*) FROM chapters WHERE project_id = projects.id AND status = 'confirmed') AS done, (SELECT COALESCE(SUM(words),0) FROM chapters WHERE project_id = projects.id) AS words FROM projects ORDER BY updated_at DESC").all();
       return json(res, 200, rows);
     }
     if (p === '/api/projects' && req.method === 'POST') {
       const b = await readBody(req);
-      const r = db.prepare('INSERT INTO projects(title, idea, genre, target_words, state_json) VALUES(?,?,?,?,?)').run(b.title || '未命名作品', b.idea || '', b.genre || '', Number(b.target_words) || 2500, JSON.stringify(emptyState()));
+      const r = db.prepare('INSERT INTO projects(title, idea, genre, target_words, state_json, owner) VALUES(?,?,?,?,?,?)').run(b.title || '未命名作品', b.idea || '', b.genre || '', Number(b.target_words) || 2500, JSON.stringify(emptyState()), authUser(req));
       return json(res, 200, loadProject(Number(r.lastInsertRowid)));
     }
     // 路由：/api/projects/:id  或  /api/projects/:id/<action>  或  /api/projects/:id/gen/<kind>
     const mp = p.match(/^\/api\/projects\/(\d+)(?:\/([a-zA-Z_-]+(?:\/[a-zA-Z_]+)?))?$/);
     if (mp) {
       const id = Number(mp[1]), action = mp[2] || '';
+      const ownerRow = db.prepare('SELECT owner FROM projects WHERE id = ?').get(id);
+      if (!ownerRow) return json(res, 404, { error: '不存在' });
+      const projOwner = ownerRow.owner || 'wanfeng';
+      const readOnly = isGuest(req) && projOwner !== authUser(req);
+      const isRead = (action === '' && req.method === 'GET') || action === 'export' || action === 'export-all' || action === 'check';
+      if (readOnly && !isRead) return json(res, 403, { error: '不是您生成的作品，请勿改动' });
       if (action === '' && req.method === 'GET') { const pr = loadProject(id); return pr ? json(res, 200, pr) : json(res, 404, { error: '不存在' }); }
       if (action === '' && req.method === 'PUT') { const pr = updateProject(id, await readBody(req)); return pr ? json(res, 200, pr) : json(res, 404, { error: '不存在' }); }
       if (action === '' && req.method === 'DELETE') { db.prepare('DELETE FROM chapters WHERE project_id = ?').run(id); db.prepare('DELETE FROM projects WHERE id = ?').run(id); return json(res, 200, { ok: true }); }
