@@ -116,7 +116,7 @@ function renderAll() {
   $('#projTitle').textContent = project.title;
   $('#btnExport').onclick = () => location.href = '/api/projects/' + project.id + '/export';
   $('#btnExportAll').onclick = () => location.href = '/api/projects/' + project.id + '/export-all';
-  renderStageBar(); renderIdea(); renderSetting(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
+  renderStageBar(); renderIdea(); renderSetting(); renderMap(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
   if (currentNum && !chaptersOf().find(c => c.num === currentNum)) currentNum = null;
   if (!currentNum && chaptersOf().length) currentNum = chaptersOf()[0].num;
   const emptyHint = $('#chapterEmptyHint'); if (emptyHint) emptyHint.classList.toggle('hidden', chaptersOf().length > 0);
@@ -217,6 +217,43 @@ $('#btnSaveSetting').onclick = async () => {
 };
 $('#btnLockSetting').onclick = async () => { try { const v = !project.stageLocks?.setting; setProject(await api('PUT', '/api/projects/' + project.id, { stageLocks: { ...(project.stageLocks || {}), setting: v } })); renderSetting(); toast(v ? '设定已锁定' : '已解除锁定'); } catch (e) { toast(e.message, true); } };
 
+
+// ---------- 地图（地点·距离·交通·耗时） ----------
+function currentMap(){ project.settings = project.settings || {}; if(!project.settings.map || typeof project.settings.map!=='object') project.settings.map={places:[],routes:[],note:''}; if(!Array.isArray(project.settings.map.places)) project.settings.map.places=[]; if(!Array.isArray(project.settings.map.routes)) project.settings.map.routes=[]; return project.settings.map; }
+function renderMap(){
+  const map=currentMap();
+  const tp=$('#mapPlaces'), tr=$('#mapRoutes'); if(!tp||!tr) return;
+  tp.innerHTML=''; tr.innerHTML='';
+  if(!map.places.length) tp.innerHTML='<tr><td colspan="4" class="muted">还没有地图，点「根据梗概生成地图」先定地点与行程。</td></tr>';
+  map.places.forEach((pl,i)=>{
+    const row=document.createElement('tr');
+    row.innerHTML=`<td><input data-k="name" value="${esc(pl.name||'')}"></td><td><input data-k="type" value="${esc(pl.type||'')}" placeholder="老家/城市/求学地"></td><td><input data-k="note" value="${esc(pl.note||'')}"></td><td><button class="small danger">×</button></td>`;
+    $$('input',row).forEach(inp=>inp.oninput=()=>{ pl[inp.dataset.k]=inp.value; });
+    $('button',row).onclick=()=>{ map.places.splice(i,1); renderMap(); };
+    tp.appendChild(row);
+  });
+  map.routes.forEach((r,i)=>{
+    const opts=(r.options||[]).map(o=>`${o.mode}约${o.hours}小时`).join('，');
+    const row=document.createElement('tr');
+    row.innerHTML=`<td><input data-k="from" value="${esc(r.from||'')}"></td><td><input data-k="to" value="${esc(r.to||'')}"></td><td><input data-k="distanceKm" type="number" value="${r.distanceKm??''}"></td><td><input data-k="transport" value="${esc(r.transport||'')}" placeholder="步行/自行车/大巴/绿皮火车/高铁/飞机"></td><td><input data-k="hours" type="number" step="0.1" value="${r.hours??''}"></td><td><input data-k="era" value="${esc(r.era||'')}" title="${esc(opts)}">${opts?`<div class="muted" style="font-size:11px">${esc(opts)}</div>`:''}</td><td><button class="small danger">×</button></td>`;
+    $$('input',row).forEach(inp=>inp.oninput=()=>{ r[inp.dataset.k]=(inp.dataset.k==='distanceKm'||inp.dataset.k==='hours')?Number(inp.value)||null:inp.value; });
+    $('button',row).onclick=()=>{ map.routes.splice(i,1); renderMap(); };
+    tr.appendChild(row);
+  });
+  const hint=$('#mapHint'); if(hint) hint.textContent=map.places.length?`${map.places.length}个地点 · ${map.routes.length}条路线`:'';
+}
+$('#btnGenMap') && ($('#btnGenMap').onclick=async()=>{
+  const btn=$('#btnGenMap'); btn.disabled=true; btn.textContent='生成地图中…';
+  try{ const r=await api('POST','/api/projects/'+project.id+'/gen/map',{}); setProject(r.project||await api('GET','/api/projects/'+project.id)); renderMap(); renderRight(); toast(`地图已生成：${r.map.places.length}个地点、${r.map.routes.length}条路线`); }
+  catch(e){ toast(e.message,true); } finally{ btn.disabled=false; btn.textContent='根据梗概生成地图'; }
+});
+$('#btnAddPlace') && ($('#btnAddPlace').onclick=()=>{ currentMap().places.push({name:'',type:'',note:'',aliases:[]}); renderMap(); });
+$('#btnAddRoute') && ($('#btnAddRoute').onclick=()=>{ const m=currentMap(); m.routes.push({from:m.places[0]?.name||'',to:m.places[1]?.name||'',distanceKm:null,transport:'大巴',hours:null,era:'',options:[]}); renderMap(); });
+$('#btnSaveMap') && ($('#btnSaveMap').onclick=async()=>{
+  try{ setProject(await api('PUT','/api/projects/'+project.id,{settings:project.settings})); renderMap(); toast('地图已保存'); }
+  catch(e){ toast('保存失败：'+e.message,true); }
+});
+
 // ---------- 文风 ----------
 function renderStyle() {
   const st = project.style || {};
@@ -298,7 +335,7 @@ function renderChapter(num) {
   $('#chapterEditor').classList.remove('hidden');
   $('#chNum').textContent = '第 ' + c.num + ' 章'; $('#chTitle').value = c.title || '';
   $('#chCore').value = c.plan?.core || ''; $('#chConflict').value = c.plan?.conflict || ''; $('#chHook').value = c.plan?.hook || '';
-  const plan=c.plan&&typeof c.plan==='object'?c.plan:{}; if($('#chActive'))$('#chActive').value=plan.activeChoice||''; if($('#chStoryTime'))$('#chStoryTime').value=plan.storyTime||''; if($('#chCountdown'))$('#chCountdown').value=plan.countdown||'';
+  const plan=c.plan&&typeof c.plan==='object'?c.plan:{}; if($('#chActive'))$('#chActive').value=plan.activeChoice||''; if($('#chStoryTime'))$('#chStoryTime').value=plan.storyTime||''; if($('#chCountdown'))$('#chCountdown').value=plan.countdown||''; if($('#chLocation'))$('#chLocation').value=plan.location||''; if($('#chTravel'))$('#chTravel').value=plan.travel||'';
   $('#chContent').value = c.content || ''; $('#chWords').textContent = countWords(c.content) + ' 字';
   $('#chStatus').textContent = { planned: '细纲', draft: '草稿', confirmed: '已确认' }[c.status] || c.status;
   $('#chStatus').className = 'badge ' + (c.status === 'confirmed' ? 'ok' : c.status === 'draft' ? 'warn' : '');
@@ -311,7 +348,7 @@ $('#chTitle').oninput = $('#chContent').oninput = () => { dirty.chapter = true; 
 ['#chCore', '#chConflict', '#chHook'].forEach(sel => $(sel).oninput = () => { dirty.chapter = true; });
 $('#btnSaveChapter').onclick = async () => {
   if (!currentNum) return;
-  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(chaptersOf().find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(chaptersOf().find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'', location: $('#chLocation')?.value||'', travel: $('#chTravel')?.value||'' }, content: $('#chContent').value };
   try { setProject(await api('PUT', '/api/projects/' + project.id + '/chapters', body)); } catch (e) { return toast('保存失败：' + e.message, true); }
   dirty.chapter = false; renderChapter(currentNum); renderChapterList(); toast('已保存');
 };
@@ -346,7 +383,7 @@ async function generateChapter(mode) {
   } catch (e) { toast(e.message, true); } finally { btn.disabled = false; btn.textContent = '生成本章'; ['btnRewrite','btnAppend','btnBatch10','btnGenPlan'].forEach(id => { const b = $('#'+id); if (b) b.disabled = false; }); if (currentNum) renderChapter(currentNum); $('#streamBox').classList.add('hidden'); }
 }
 async function saveChapterSilent() {
-  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(chaptersOf().find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'' }, content: $('#chContent').value };
+  const body = { num: currentNum, title: $('#chTitle').value.trim(), plan: { ...(chaptersOf().find(x=>x.num===currentNum)?.plan||{}), core: $('#chCore').value, conflict: $('#chConflict').value, hook: $('#chHook').value, activeChoice: $('#chActive')?.value||'', storyTime: $('#chStoryTime')?.value||'', countdown: $('#chCountdown')?.value||'', location: $('#chLocation')?.value||'', travel: $('#chTravel')?.value||'' }, content: $('#chContent').value };
   setProject(await api('PUT', '/api/projects/' + project.id + '/chapters', body)); dirty.chapter = false;
 }
 $('#btnConfirm').onclick = async () => {
@@ -473,7 +510,7 @@ function openImport(mode) {
       const vols = draft.outline.volumes || [], chars = draft.settings.characters || [];
       const fieldRows = [
         ['idea', '创意/梗概', draft.idea], ['genre', '题材', draft.genre],
-        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.folkRules && '民俗规矩', draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
+        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.folkRules && '民俗规矩', draft.settings.map?.places?.length && `地图${draft.settings.map.places.length}地点/${draft.settings.map.routes.length}路线`, draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
         ['outline', '大纲分卷+前30章细纲', (vols.length ? vols.map(v => `${v.title}${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；') : '') + ((draft.chapterPlans || []).length ? `；细纲${draft.chapterPlans.length}章` : '')],
         ['style', '文风档案', draft.style.features ? (draft.style.authors || '已识别') : ''],
         ['foreshadows', '伏笔/状态/时间线', [draft.foreshadows.length && `伏笔${draft.foreshadows.length}条`, (draft.state?.characters || []).length && `人物状态${draft.state.characters.length}人`, (draft.state?.timeline || []).length && `时间线${draft.state.timeline.length}条`].filter(Boolean).join('、')],
