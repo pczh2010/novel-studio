@@ -116,7 +116,7 @@ function renderAll() {
   $('#projTitle').textContent = project.title;
   $('#btnExport').onclick = () => location.href = '/api/projects/' + project.id + '/export';
   $('#btnExportAll').onclick = () => location.href = '/api/projects/' + project.id + '/export-all';
-  renderStageBar(); renderIdea(); renderSetting(); renderMap(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
+  renderStageBar(); renderIdea(); renderSetting(); renderMap(); renderRelations(); renderStyle(); renderOutline(); renderChapterList(); renderRight(); renderState();
   if (currentNum && !chaptersOf().find(c => c.num === currentNum)) currentNum = null;
   if (!currentNum && chaptersOf().length) currentNum = chaptersOf()[0].num;
   const emptyHint = $('#chapterEmptyHint'); if (emptyHint) emptyHint.classList.toggle('hidden', chaptersOf().length > 0);
@@ -251,6 +251,48 @@ $('#btnAddPlace') && ($('#btnAddPlace').onclick=()=>{ currentMap().places.push({
 $('#btnAddRoute') && ($('#btnAddRoute').onclick=()=>{ const m=currentMap(); m.routes.push({from:m.places[0]?.name||'',to:m.places[1]?.name||'',distanceKm:null,transport:'大巴',hours:null,era:'',options:[]}); renderMap(); });
 $('#btnSaveMap') && ($('#btnSaveMap').onclick=async()=>{
   try{ setProject(await api('PUT','/api/projects/'+project.id,{settings:project.settings})); renderMap(); toast('地图已保存'); }
+  catch(e){ toast('保存失败：'+e.message,true); }
+});
+
+
+// ---------- 人物关系导图 ----------
+function currentRelations(){ project.settings=project.settings||{}; if(!project.settings.relations||typeof project.settings.relations!=='object') project.settings.relations={nodes:[],edges:[],note:''}; if(!Array.isArray(project.settings.relations.nodes)) project.settings.relations.nodes=[]; if(!Array.isArray(project.settings.relations.edges)) project.settings.relations.edges=[]; return project.settings.relations; }
+function renderRelations(){
+  const g=currentRelations(); const tn=$('#relNodes'),te=$('#relEdges'),box=$('#relationsGraph'); if(!tn||!te||!box) return;
+  tn.innerHTML=''; te.innerHTML='';
+  if(!g.nodes.length){ tn.innerHTML='<tr><td colspan="5" class="muted">还没有关系导图，点「根据梗概生成关系导图」。</td></tr>'; box.innerHTML='<div class="muted">暂无导图</div>'; }
+  else{
+    const W=Math.max(640,g.nodes.length*70),H=340,cx=W/2,cy=H/2,R=Math.min(cx,cy)-70;
+    const pos=new Map(g.nodes.map((n,i)=>{ const a=(i/g.nodes.length)*Math.PI*2-Math.PI/2; return [n.name,[cx+Math.cos(a)*R*1.35,cy+Math.sin(a)*R]]; }));
+    const lines=g.edges.filter(e=>pos.has(e.from)&&pos.has(e.to)).map(e=>{ const [x1,y1]=pos.get(e.from),[x2,y2]=pos.get(e.to); return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="#b9a7c9" stroke-width="1.5"/><text x="${(x1+x2)/2}" y="${(y1+y2)/2-3}" font-size="11" fill="#7a6a8a" text-anchor="middle">${esc(e.label||'')}</text>`; }).join('');
+    const circles=g.nodes.map(n=>{ const [x,y]=pos.get(n.name); return `<circle cx="${x}" cy="${y}" r="26" fill="#f3eef9" stroke="#8a6fb8"/><text x="${x}" y="${y+4}" font-size="12" text-anchor="middle" fill="#333">${esc(n.name.slice(0,6))}</text>`; }).join('');
+    box.innerHTML=`<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">${lines}${circles}</svg>`;
+  }
+  g.nodes.forEach((n,i)=>{
+    const row=document.createElement('tr');
+    row.innerHTML=`<td><input data-k="name" value="${esc(n.name||'')}"></td><td><input data-k="role" value="${esc(n.role||'')}"></td><td><input data-k="group" value="${esc(n.group||'')}" placeholder="家人/同学朋友/邻里玩伴"></td><td><input data-k="note" value="${esc(n.note||'')}"></td><td><button class="small danger">×</button></td>`;
+    $$('input',row).forEach(inp=>inp.oninput=()=>{ n[inp.dataset.k]=inp.value; });
+    $('button',row).onclick=()=>{ g.nodes.splice(i,1); renderRelations(); };
+    tn.appendChild(row);
+  });
+  g.edges.forEach((e,i)=>{
+    const row=document.createElement('tr');
+    row.innerHTML=`<td><input data-k="from" value="${esc(e.from||'')}"></td><td><input data-k="to" value="${esc(e.to||'')}"></td><td><input data-k="label" value="${esc(e.label||'')}"></td><td><input data-k="contact" value="${esc(e.contact||'')}"></td><td><input data-k="note" value="${esc(e.note||'')}"></td><td><button class="small danger">×</button></td>`;
+    $$('input',row).forEach(inp=>inp.oninput=()=>{ e[inp.dataset.k]=inp.value; });
+    $('button',row).onclick=()=>{ g.edges.splice(i,1); renderRelations(); };
+    te.appendChild(row);
+  });
+  const hint=$('#relationsHint'); if(hint) hint.textContent=g.nodes.length?`${g.nodes.length}人 · ${g.edges.length}条关系`:'';
+}
+$('#btnGenRelations') && ($('#btnGenRelations').onclick=async()=>{
+  const btn=$('#btnGenRelations'); btn.disabled=true; btn.textContent='生成关系导图中…';
+  try{ const r=await api('POST','/api/projects/'+project.id+'/gen/relations',{}); setProject(r.project||await api('GET','/api/projects/'+project.id)); renderRelations(); toast(`关系导图已生成：${r.relations.nodes.length}人、${r.relations.edges.length}条关系`); }
+  catch(e){ toast(e.message,true); } finally{ btn.disabled=false; btn.textContent='根据梗概生成关系导图'; }
+});
+$('#btnAddRelNode') && ($('#btnAddRelNode').onclick=()=>{ currentRelations().nodes.push({name:'',role:'',group:'',note:''}); renderRelations(); });
+$('#btnAddRelEdge') && ($('#btnAddRelEdge').onclick=()=>{ const g=currentRelations(); g.edges.push({from:g.nodes[0]?.name||'',to:g.nodes[1]?.name||'',type:'相识',label:'相识',contact:'保持联系',era:'',note:''}); renderRelations(); });
+$('#btnSaveRelations') && ($('#btnSaveRelations').onclick=async()=>{
+  try{ setProject(await api('PUT','/api/projects/'+project.id,{settings:project.settings})); renderRelations(); toast('关系导图已保存'); }
   catch(e){ toast('保存失败：'+e.message,true); }
 });
 
@@ -510,7 +552,7 @@ function openImport(mode) {
       const vols = draft.outline.volumes || [], chars = draft.settings.characters || [];
       const fieldRows = [
         ['idea', '创意/梗概', draft.idea], ['genre', '题材', draft.genre],
-        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.folkRules && '民俗规矩', draft.settings.map?.places?.length && `地图${draft.settings.map.places.length}地点/${draft.settings.map.routes.length}路线`, draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
+        ['settings', '设定档案（含人物卡）', [draft.settings.world && '背景世界', draft.settings.theme && '主题', draft.settings.factions && '地图地点', draft.settings.powerSystem && '力量体系', draft.settings.mainConflict && '主线冲突', draft.settings.pacing && '爽点节奏', draft.settings.ending && '结尾', draft.settings.taboos && '避坑', draft.settings.folkRules && '民俗规矩', draft.settings.map?.places?.length && `地图${draft.settings.map.places.length}地点/${draft.settings.map.routes.length}路线`, draft.settings.relations?.nodes?.length && `关系导图${draft.settings.relations.nodes.length}人/${draft.settings.relations.edges.length}条`, draft.settings.ledger && '数值账本', draft.settings.bannedPhrases && '禁用句式', draft.settings.notes && '备注', chars.length && `人物${chars.length}人（${chars.map(c => c.name).join('、')}）`].filter(Boolean).join('、')],
         ['outline', '大纲分卷+前30章细纲', (vols.length ? vols.map(v => `${v.title}${v.chapterRange ? '（' + v.chapterRange + '）' : ''}`).join('；') : '') + ((draft.chapterPlans || []).length ? `；细纲${draft.chapterPlans.length}章` : '')],
         ['style', '文风档案', draft.style.features ? (draft.style.authors || '已识别') : ''],
         ['foreshadows', '伏笔/状态/时间线', [draft.foreshadows.length && `伏笔${draft.foreshadows.length}条`, (draft.state?.characters || []).length && `人物状态${draft.state.characters.length}人`, (draft.state?.timeline || []).length && `时间线${draft.state.timeline.length}条`].filter(Boolean).join('、')],
