@@ -62,7 +62,8 @@ function showView(name) {
   $('#navSettings').classList.toggle('active', name === 'settings');
 }
 $('#navProjects').onclick = () => { loadProjects(); showView('projects'); };
-$('#navSettings').onclick = async () => { let s; try { s = await api('GET', '/api/settings'); } catch (e) { return toast('读取设置失败：' + e.message, true); } $('#setBaseUrl').value = s.baseUrl || ''; $('#setApiKey').value = s.apiKey || ''; $('#setModel').value = s.model || ''; $('#setChapterModel').value = s.chapterModel || ''; $('#setTemp').value = s.temperature ?? 0.8; $('#testResult').textContent = ''; showView('settings'); };
+let settingsReadonly = false;
+$('#navSettings').onclick = async () => { let s; try { s = await api('GET', '/api/settings'); } catch (e) { return toast('读取设置失败：' + e.message, true); } settingsReadonly = !!s.readonly; $('#setBaseUrl').value = s.baseUrl || ''; $('#setApiKey').value = s.apiKey || ''; $('#setApiKey').placeholder = settingsReadonly ? (s.hasApiKey ? '已配置（子账号不可见、不能复制）' : '未配置') : ''; $('#setModel').value = s.model || ''; $('#setChapterModel').value = s.chapterModel || ''; $('#setTemp').value = s.temperature ?? 0.8; ['#setBaseUrl','#setApiKey','#setModel','#setChapterModel','#setTemp'].forEach(sel => { $(sel).disabled = settingsReadonly; }); $('#btnSaveSettings').disabled = settingsReadonly; $('#testResult').textContent = settingsReadonly ? '子账号：可使用已配置的 API 生成，不能修改或复制密钥。主账号作品只读，自己建的作品可改。' : ''; showView('settings'); };
 $('#btnBack').onclick = () => { loadProjects(); showView('projects'); };
 
 // ---------- SSE 流式 ----------
@@ -433,7 +434,7 @@ $('#btnSaveSettings').onclick = async () => {
   toast('设置已保存'); } catch (e) { toast('保存失败：' + e.message, true); }
 };
 $('#btnTestSettings').onclick = async () => {
-  await $('#btnSaveSettings').onclick();
+  if (!settingsReadonly) await $('#btnSaveSettings').onclick();
   $('#testResult').textContent = '测试中…';
   try { const r = await api('POST', '/api/test', {}); $('#testResult').textContent = r.ok ? '✓ 连接成功：' + r.model : '✗ ' + (r.error || ''); }
   catch (e) { $('#testResult').textContent = '✗ ' + e.message; }
