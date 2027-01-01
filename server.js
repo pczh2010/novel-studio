@@ -137,8 +137,9 @@ function buildExportAll(project) {
   const parts = [project.title];
   if (project.genre) parts.push(`题材：${project.genre}`);
   if (project.idea) parts.push(`【创意 / 梗概】\n${project.idea}`);
-  const settings = formatValue({ ...(project.settings || {}), map: undefined });
+  const settings = formatValue({ ...(project.settings || {}), map: undefined, relations: undefined });
   const _mt = mapText(project); if (_mt) parts.push(`【地图：地点·距离·交通·耗时】\n${_mt}`);
+  const _rt2 = relationsText(project); if (_rt2) parts.push(`【人物关系导图】\n${_rt2}`);
   if (settings) parts.push(`【设定集】\n\n${settings}`);
   const style = formatValue(project.style);
   if (style) parts.push(`【文风档案】\n\n${style}`);
@@ -366,6 +367,109 @@ function routeLookup(map,from,to){
   return {distanceKm:direct?.distanceKm||null,minHours,primaryHours,options:direct?.options||[],direct};
 }
 
+
+// ---------- 人物关系导图：节点 / 关系 / 联系频率 / 通讯年代 ----------
+// 晚风定：整本书人物关系提前做好导图，方便写作查询；生成时注入防脱节防断档。
+function normalizeRelations(raw){
+  if(!raw||typeof raw!=='object') return {nodes:[],edges:[],note:''};
+  const nodes=[]; const seen=new Set();
+  for(const x of (Array.isArray(raw.nodes)?raw.nodes:[])){
+    const name=String(typeof x==='string'?x:x?.name||'').trim(); if(!name||seen.has(name)) continue; seen.add(name);
+    nodes.push({name,role:String(x?.role||''),group:String(x?.group||''),note:String(x?.note||'')});
+  }
+  const edges=[]; const eseen=new Set();
+  for(const x of (Array.isArray(raw.edges)?raw.edges:[])){
+    const from=String(x?.from||'').trim(),to=String(x?.to||'').trim(); if(!from||!to||from===to) continue;
+    const label=String(x?.label||x?.type||'相识').trim();
+    const key=[from,to].sort().join('|')+'|'+label; if(eseen.has(key)) continue; eseen.add(key);
+    for(const n of [from,to]) if(!seen.has(n)){ seen.add(n); nodes.push({name:n,role:'',group:'',note:''}); }
+    edges.push({from,to,type:String(x?.type||''),label,contact:String(x?.contact||''),era:String(x?.era||''),note:String(x?.note||'')});
+  }
+  return {nodes,edges,note:String(raw.note||''),generatedAt:raw.generatedAt||''};
+}
+const COMM_ERA='通讯年代：1990年代乡下靠赶集带话/写信/村里座机；2000年前后短信与QQ逐步普及；2010年后智能手机、微信、视频通话才日常化。此前不许微信视频说见就见。';
+function buildRelationsFromText(text,characters,existing){
+  const raw=String(text||'');
+  const chars=(characters||[]).filter(c=>c.name&&c.name.length<=8&&!/不能|人物网|断线/.test(c.name));
+  const hero=(chars.find(c=>/主角/.test(c.role||''))||chars[0])?.name||'主角';
+  const nodes=new Map(),edges=[];
+  const addNode=(name,role,group,note)=>{ if(name&&!nodes.has(name)) nodes.set(name,{name,role:role||'',group:group||'',note:note||''}); };
+  const addEdge=(from,to,type,label,contact,note)=>{
+    if(!from||!to||from===to) return; addNode(from); addNode(to);
+    if(edges.some(e=>[e.from,e.to].sort().join('|')===[from,to].sort().join('|')&&e.label===label)) return;
+    edges.push({from,to,type,label,contact:contact||'',era:COMM_ERA,note:note||''});
+  };
+  for(const c of chars){
+    const group=/群像|同学/.test(c.name+c.role)?'同学朋友':/父母|家人/.test(c.name+c.role)?'家人':/邻居|乡邻|同事/.test(c.name+c.role)?'邻里同事':'主要人物';
+    addNode(c.name,c.role||'',group,String(c.personality||'').replace(/\s+/g,' ').slice(0,80));
+  }
+  // 亲属具名：大伯陈建军 / 堂兄陈峰（大两岁）照顾他 / 姑姑陈建英嫁成都 等
+  const kinDefs=[
+    ['爷爷','祖辈','同住/常来往，红白喜事一大家子'],['奶奶','祖辈','同住/常来往，红白喜事一大家子'],
+    ['父亲','父子','同住，挫折时一顿饭一句话托底'],['母亲','母子','同住，日常照应'],
+    ['大伯','伯侄','同村镇常来往，过年祭祖聚齐'],['二伯','伯侄','邻村常来往，过年祭祖聚齐'],
+    ['姑姑','姑侄','嫁外地，节假日回乡/电话联系'],['堂姐','堂姐弟','儿时常聚，长大后节假日与群聊联系'],
+    ['堂兄','堂兄弟','大的照顾小的：儿时常聚，长大后节假日聚会、电话群聊不断'],
+    ['堂弟','堂兄弟','小的羡慕大的：儿时常聚，长大后节假日聚会、电话群聊不断'],
+    ['堂妹','堂兄妹','儿时常聚，长大后节假日与群聊联系'],
+    ['哥哥','兄弟','常来往'],['姐姐','姐弟','常来往'],['弟弟','兄弟','常来往'],['妹妹','兄妹','常来往'],
+  ];
+  for(const [kin,label,contact] of kinDefs){
+    const re=new RegExp(kin+'([\\u4e00-\\u9fa5]{2,3})(?=[（(，,、。；;\\s]|$|嫁|在|是|修|种|守|照顾|羡慕|结婚|大|小)','g');
+    let m,found=false;
+    while((m=re.exec(raw))){ let name=m[1].replace(/(长大|结婚|照顾|羡慕)$/,''); if(name.length===3) name=name.replace(/长$/,''); if(name.length<2||/那个|年代|时候|家里|这边|那边|写契|后来|照顾|羡慕|结婚|生子|长大|奶奶|爷爷/.test(name)) continue; if(!/^[陈王李刘张杨黄周吴徐孙胡朱高林何郭马罗梁宋郑谢韩唐冯于董萧程曹袁邓许傅沈曾彭吕苏卢蒋蔡贾丁魏薛叶阎余潘杜戴夏钟汪田任姜范方石姚谭廖邹熊金陆郝孔白崔康毛邱秦江史顾侯邵孟龙万段雷钱汤尹黎易常武莫贺赖龚文]/.test(name)) continue;
+      addNode(name,kin,'家人',''); addEdge(hero,name,'亲属',label,contact,kin==='堂兄'?'大堂哥照顾陈闲':kin==='堂弟'?'小堂弟羡慕陈闲':''); found=true; }
+    if(!found && raw.includes(kin) && ['爷爷','奶奶','父亲','母亲'].includes(kin)){
+      addNode(kin,kin,'家人',''); addEdge(hero,kin,'亲属',label,contact,'');
+    }
+  }
+  // 父母之间、爷爷奶奶之间
+  const byRole=r=>[...nodes.values()].find(n=>n.role===r)?.name;
+  if(byRole('父亲')&&byRole('母亲')) addEdge(byRole('父亲'),byRole('母亲'),'亲属','夫妻','同住','');
+  if(byRole('爷爷')&&byRole('奶奶')) addEdge(byRole('爷爷'),byRole('奶奶'),'亲属','夫妻','同住','');
+  for(const kin of ['大伯','二伯','姑姑','父亲']) if(byRole(kin)&&byRole('爷爷')) addEdge(byRole('爷爷'),byRole(kin),'亲属','父子/父女','过年祭祖聚齐','爷爷奶奶四个孩子');
+  // 猫/重要伙伴
+  for(const c of chars) if(c.name!==hero && /猫|娘娘|伙伴/.test(c.name+c.role))
+    addEdge(hero,c.name,'相伴','一人一猫相伴（聘猫进门，是家人不是宠物）','天天相伴，来去无踪大家装不知道','只认主角正餐');
+  // 群像圈子：同学/玩伴/邻里，乡村互相听说
+  const circleDefs=[
+    [/大学同学/,'大学同学（群像）','同学','大学同学','毕业散各地，群聊不断，聚会婚礼路过蹭饭；异地靠电话微信（按年代）'],
+    [/初高中同学|童年玩伴|华侨/,'初高中同学与童年玩伴（群像）','玩伴','儿时玩伴','儿时天天见；长大后有人出国，靠书信/电话/微信（按年代），回乡探亲聚'],
+    [/乡邻|邻居/,'乡邻（群像）','邻里','乡邻','乡村互相听说：赶集、红白喜事、家长里短，村里事瞒不住'],
+    [/同事/,'同事与邻居（群像）','邻里同事','同事邻居','日常照面，蹭饭帮忙'],
+  ];
+  for(const [re,name,type,label,contact] of circleDefs) if(re.test(raw)){ addNode(name,type,type==='同学'?'同学朋友':'邻里玩伴',''); addEdge(hero,name,type,label,contact,''); }
+  // 人物卡 relations 文本里提到的其他人物
+  for(const c of chars){
+    const rel=String(c.relations||''); if(rel.startsWith(AUTO)||/互为家人|互为家人\/朋友/.test(rel)) continue;
+    for(const o of chars) if(o.name!==c.name&&rel.includes(o.name)&&!edges.some(e=>[e.from,e.to].sort().join('|')===[c.name,o.name].sort().join('|')))
+      addEdge(c.name,o.name,'相识','人物卡关系',/家人|父母/.test(rel)?'常来往':'按年代电话/见面联系',rel.replace(/\s+/g,' ').slice(0,60));
+    if(c.name!==hero&&!edges.some(e=>e.from===c.name||e.to===c.name))
+      addEdge(hero,c.name,'相识',c.role||'相识','保持联系，不许突然消失或变陌生人','');
+  }
+  let graph=normalizeRelations({nodes:[...nodes.values()],edges,note:'根据梗概/人物卡自动生成，可手改。乡村关系讲究互相听说；儿时玩伴与亲属长大后靠节假日聚会和通讯工具（按年代）保持联系，不许写成失联陌生人。'+COMM_ERA,generatedAt:new Date().toISOString()});
+  if(existing&&(existing.nodes?.length||existing.edges?.length)){
+    const old=normalizeRelations(existing);
+    const names=new Set(old.nodes.map(n=>n.name));
+    for(const n of graph.nodes) if(!names.has(n.name)) old.nodes.push(n);
+    const keys=new Set(old.edges.map(e=>[e.from,e.to].sort().join('|')+'|'+e.label));
+    for(const e of graph.edges) if(!keys.has([e.from,e.to].sort().join('|')+'|'+e.label)) old.edges.push(e);
+    graph=old;
+  }
+  return graph;
+}
+function projectRelations(project){ return normalizeRelations(project.settings?.relations); }
+function relationsText(project,relevantText){
+  const g=projectRelations(project); if(!g.nodes.length) return '';
+  const rel=String(relevantText||'');
+  let edges=g.edges;
+  if(rel){ const hit=edges.filter(e=>rel.includes(e.from)||rel.includes(e.to)); if(hit.length) edges=hit; }
+  const lines=[`人物：${g.nodes.map(n=>n.name+(n.role?'（'+n.role+'）':'')).join('、')}`];
+  for(const e of edges.slice(0,24)) lines.push(`- ${e.from} ↔ ${e.to}：${e.label}${e.contact?'；联系：'+e.contact:''}${e.note?'；'+e.note:''}`);
+  lines.push(COMM_ERA);
+  return lines.join('\n');
+}
+
 function settingSummary(project) {
   const s = project.settings || {};
   const lines = [];
@@ -382,6 +486,7 @@ function settingSummary(project) {
   push('避坑禁忌', s.taboos);
   push('民俗规矩与常识禁忌', s.folkRules);
   const _mapTxt=mapText(project); if(_mapTxt) push('地图（地点·距离·交通·耗时，行程按此算）', _mapTxt);
+  const _relTxt=relationsText(project); if(_relTxt) push('人物关系导图（亲属/玩伴/同学/邻里，联系频率与通讯年代）', _relTxt);
   push('结尾定调', s.ending);
   push('设定备注', s.notes);
   push('数值账本', s.ledger);
@@ -486,6 +591,17 @@ function checkProject(project, num){
     if(st.mentions>0 && st.lastScene===0)
       add('warn','人物出场',`「${st.name}」只有提及（${st.mentions}次）从无实景台词，是数字不是人，尽快给一场实景戏`);
     if(!st.scenePlan) add('info','人物出场',`「${st.name}」人物卡未填实景戏计划`);
+  }
+  // 亲属/玩伴关系断档：关系近的人太久没实景也没联系交代
+  const _g=projectRelations(project);
+  if(_g.edges.length&&maxWritten>=50){
+    const heroName=(project.settings?.characters||[])[0]?.name;
+    for(const e of _g.edges.filter(e=>/亲属|玩伴|相伴/.test(e.type)&&(!heroName||e.from===heroName||e.to===heroName))){
+      const other=e.from===heroName?e.to:e.from;
+      const st=charStats(project).find(x=>x.name===other);
+      if(st&&st.lastScene&&maxWritten-st.lastScene>=50)
+        add('warn','人物关系',`关系断档：「${other}」是${e.label}，已${maxWritten-st.lastScene}章没实景出场（最后第${st.lastScene}章），亲属/儿时玩伴不该突然消失`,null,'安排聚会/电话/乡村互相听说一句带过，联系频率对齐关系导图');
+    }
   }
   // 伏笔超期
   for (const f of (project.state?.foreshadows||[])){
@@ -714,6 +830,23 @@ function detailCheck(project, ch, paras){
   const distinct=[...new Set(writtenHits.map(h=>h.w))];
   if(distinct.length>=3)
     add('warn','语言AI味',`书面腔/AI味偏重：本章出现${distinct.slice(0,6).join('、')}等${distinct.length}种书面词`,writtenHits[0].para,'换成通俗日常说法：具体、像人说话，不书面不严肃，少排比抒情和总结金句');
+
+  // —— 人物关系：本该认识却写成不认识 / 通讯年代 ——
+  const _graph=projectRelations(project);
+  if(_graph.edges.length){
+    paras.forEach((para,i)=>{
+      for(const e of _graph.edges){
+        for(const [a,b] of [[e.from,e.to],[e.to,e.from]]){
+          if(new RegExp(a+'[^。！？\\n]{0,14}(不认识|没见过|第一次见|素不相识|陌生人)[^。！？\\n]{0,10}'+b).test(para)||new RegExp(b+'[^。！？\\n]{0,10}(是)?陌生人').test(para)&&para.includes(a))
+            add('error','人物关系',`关系脱节：「${a}」与「${b}」是${e.label}，本该认识，正文却写成不认识/第一次见`,i+1,'按关系导图改：熟人相见的语气与称呼，儿时玩伴/亲属更不能生分');
+        }
+      }
+      if(planYear&&planYear<2010&&/(微信视频|视频通话)/.test(para))
+        add('error','人物关系',`通讯年代穿帮：故事时间${planYear}年，微信视频通话还没日常化`,i+1,'换成当年代联系：赶集带话/座机/短信/QQ（看年份）');
+      if(planYear&&planYear<2005&&/微信/.test(para)&&!/生活常识/.test(para))
+        add('warn','人物关系',`通讯年代可疑：故事时间${planYear}年还没有微信`,i+1,'换成座机/短信/QQ/写信带话');
+    });
+  }
   travelCheck(project, ch, paras, add);
   // 每章每类封顶4条，防刷屏（同类合并在checkProject再做一层）
   const capped=[]; const perType={};
@@ -816,6 +949,8 @@ function checkPromptBlock(project, num){
   const _mt=mapText(project,_rel);
   if(_mt) lines.push('7. 地图与行程（硬规则，防时间错位）：\n'+_mt+'\n跨地点必须按上表距离选交通工具、算耗时：出发/到达时间要对得上，远途写清转车与过夜；不能上午在乡下、中午到哈尔滨。年代没开通的交通（高铁约2010年后逐步开通、网约车2013年后）不许出现。细纲与正文都要写清本章地点与行程。');
   else lines.push('7. 地图与行程：本作品还没生成地图，先在设定关点「根据梗概生成地图」；跨地点行程按真实距离算耗时，远途不许瞬移。');
+  const _rt=relationsText(project,_rel+' '+castList);
+  if(_rt) lines.push('8. 人物关系导图（防脱节防断档）：\n'+_rt+'\n本该认识的人不许写成不认识/第一次见；亲属与儿时玩伴长大后也要有联系（节假日聚会、电话群聊、乡村互相听说），联系方式对齐年代（微信视频2010年后才日常）。久未出场的亲人朋友用一句电话/听说/聚会带过，不许突然消失。');
   const absent=charStats(project).filter(st=>st.lastScene&&num-st.lastScene>=3);
   if(absent.length) lines.push('久未实景出场人物（本章尽量安排实景台词）：'+absent.map(st=>st.name).join('、'));
   return lines.join('\n');
@@ -1017,6 +1152,27 @@ const GEN = {
       } catch (e) { if (e.name === 'AbortError') throw e; map.note = (map.note || '') + '（模型补充失败，已用梗概自动提取：' + e.message + '）'; }
     }
     return map;
+  },
+  async relations(project, signal, useModel = true) {
+    const text = [project.title, project.genre, project.idea, settingSummary(project),
+      (project.outline?.volumes || []).map(v => v.title + ' ' + (v.summary || '')).join('\n')].filter(Boolean).join('\n');
+    let graph = buildRelationsFromText(text, project.settings?.characters || [], project.settings?.relations);
+    const cfg = getSettings();
+    if (useModel && cfg.baseUrl && cfg.model) {
+      try {
+        const out = await chatStream({ kind: 'setting', messages: [
+          { role: 'system', content: renderPrompt('relations_system', {}) },
+          { role: 'user', content: renderPrompt('relations_user', { idea: project.idea || '', setting: settingSummary(project), volumes: (project.outline?.volumes || []).map(v => v.title + '：' + (v.summary || '')).join('\n') }) },
+        ], onDelta: () => {}, signal });
+        const gen = normalizeRelations(parseJsonLoose(out));
+        const names = new Set(graph.nodes.map(x => x.name));
+        for (const n of gen.nodes) if (!names.has(n.name)) graph.nodes.push(n);
+        const keys = new Set(graph.edges.map(e => [e.from, e.to].sort().join('|') + '|' + e.label));
+        for (const e of gen.edges) if (!keys.has([e.from, e.to].sort().join('|') + '|' + e.label)) graph.edges.push(e);
+        graph = normalizeRelations(graph);
+      } catch (e) { if (e.name === 'AbortError') throw e; graph.note = (graph.note || '') + '（模型补充失败，已用梗概自动提取：' + e.message + '）'; }
+    }
+    return graph;
   },
   async updateState(project, num, content, signal) {
     const out = await chatStream({ kind: 'setting', messages: [
@@ -1430,6 +1586,7 @@ function fillImportDraft(draft, raw) {
     if (!c.personality) c.personality = AUTO + '性格待确认，先按温和厚道写，生成后回填。';
     if (!c.role) c.role = idx === 0 ? '主角' : '重要配角';
   });
+  st.relations = buildRelationsFromText(raw, st.characters, st.relations);
   st.map = buildMapFromText(raw + '\n' + (st.factions || '') + '\n' + draft.outline.volumes.map(v => v.title + ' ' + (v.summary || '')).join('\n'), st.map);
   if (!st.folkRules && /聘猫|纳猫/.test(raw)) st.folkRules = pickLines(raw, ['聘猫','纳猫','聘礼'], 4).join('；') || '养猫按规矩聘猫：下聘礼（几条小鱼即可）、写纳猫契，聘完猫才住进家。';
   // 伏笔章号
@@ -1494,7 +1651,7 @@ function fillImportDraft(draft, raw) {
   const filled = cells.filter(([, v]) => v && String(v).trim()).length;
   draft.fillReport = { filled, total: cells.length, empty: cells.filter(([, v]) => !(v && String(v).trim())).map(([k]) => k),
     characters: st.characters.length, volumes: draft.outline.volumes.length, foreshadows: draft.foreshadows.length,
-    timeline: draft.state.timeline.length, chapterPlans: draft.chapterPlans.length, mapPlaces: st.map?.places?.length || 0, mapRoutes: st.map?.routes?.length || 0 };
+    timeline: draft.state.timeline.length, chapterPlans: draft.chapterPlans.length, mapPlaces: st.map?.places?.length || 0, mapRoutes: st.map?.routes?.length || 0, relationNodes: st.relations?.nodes?.length || 0, relationEdges: st.relations?.edges?.length || 0 };
 }
 
 
@@ -1576,6 +1733,10 @@ function mergeImport(project, draft, selected) {
     if (draft.settings?.map?.places?.length) {
       if (!settings.map?.places?.length) { settings.map = draft.settings.map; report.added.push(`地图（${draft.settings.map.places.length}地点/${draft.settings.map.routes.length}路线）`); }
       else report.skipped.push('地图（已有地图，不覆盖手改）');
+    }
+    if (draft.settings?.relations?.nodes?.length) {
+      if (!settings.relations?.nodes?.length) { settings.relations = draft.settings.relations; report.added.push(`人物关系导图（${draft.settings.relations.nodes.length}人/${draft.settings.relations.edges.length}条关系）`); }
+      else report.skipped.push('人物关系导图（已有，不覆盖手改）');
     }
   }
   project.settings = settings;
@@ -1810,6 +1971,7 @@ const server = http.createServer(async (req, res) => {
           sendSse('done', { kind, num: start });
           return json(res, 200, pr);
         }
+        if (kind === 'relations') { const relations = await GEN.relations(project, ac.signal, b.useModel !== false); const pr = updateProject(id, { settings: { ...(project.settings || {}), relations } }); return json(res, 200, { ok: true, relations, project: pr }); }
         if (kind === 'map') { const map = await GEN.map(project, ac.signal, b.useModel !== false); const pr = updateProject(id, { settings: { ...(project.settings || {}), map } }); return json(res, 200, { ok: true, map, project: pr }); }
         if (kind === 'ideas') return json(res, 200, await GEN.ideas(project));
         if (kind === 'style') {
@@ -1836,8 +1998,9 @@ const server = http.createServer(async (req, res) => {
         else if (kind === 'outline') full = await GEN.outline(project, ac.signal);
         else if (kind === 'chapter_plan') full = await GEN.chapterPlan(project, Number(b.num), ac.signal);
         else if (kind === 'chapter') full = await GEN.chapter(project, Number(b.num), ac.signal, b.mode || 'write');
-        if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); s.map = normalizeMap(s.map).places.length ? normalizeMap(s.map) : buildMapFromText([project.idea, s.world, s.factions, (project.outline?.volumes||[]).map(v=>v.title+' '+(v.summary||'')).join('\n')].join('\n'), project.settings?.map); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
-        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','folkRules','ending','notes','ledger','bannedPhrases','characters','map'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const v = parseJsonLoose(full, true); const s = { ...project.settings, [b.key]: b.key === 'map' ? normalizeMap(v) : v }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); s.relations = normalizeRelations(s.relations).nodes.length ? normalizeRelations(s.relations) : buildRelationsFromText([project.idea, JSON.stringify(s)].join('\n'), s.characters || project.settings?.characters || [], project.settings?.relations);
+          s.map = normalizeMap(s.map).places.length ? normalizeMap(s.map) : buildMapFromText([project.idea, s.world, s.factions, (project.outline?.volumes||[]).map(v=>v.title+' '+(v.summary||'')).join('\n')].join('\n'), project.settings?.map); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','folkRules','ending','notes','ledger','bannedPhrases','characters','map','relations'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const v = parseJsonLoose(full, true); const s = { ...project.settings, [b.key]: b.key === 'map' ? normalizeMap(v) : b.key === 'relations' ? normalizeRelations(v) : v }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
         if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，已保留原有分卷与细纲，请重试'); const report = applyOutline(id, o); sendSse('done', { kind, report }); return json(res, 200, { ok: true, report }); }
         if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); const existCh = project.chapters.find(c => c.num === Number(b.num)); const usedT = new Set(project.chapters.map(x => x.title).filter(t => t && !isPlaceholderTitle(t))); const title = normalizeTitleStyle(plan.title) || (isUnifiedTitle(existCh?.title) ? existCh.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), Number(b.num), usedT, Number(b.num) - 1)); upsertChapter(id, Number(b.num), { plan, title, status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
         if (kind === 'chapter') {
