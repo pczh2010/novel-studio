@@ -215,6 +215,7 @@ function settingSummary(project) {
   push('爽点节奏', s.pacing);
   push('主题定调', s.theme);
   push('避坑禁忌', s.taboos);
+  push('民俗规矩与常识禁忌', s.folkRules);
   push('结尾定调', s.ending);
   push('设定备注', s.notes);
   push('数值账本', s.ledger);
@@ -343,6 +344,149 @@ function checkProject(project, num){
   return {issues, summary, charStats:charStats(project), maxWritten};
 }
 
+
+// ---------- 生成后检查扩充：时间顺序/在场人物/代词指代/生活常识/语言AI味 ----------
+// 经验来源：三花300章审计（时间329/在场260/代词91/常识242）+语言通俗化2645处+聘猫民俗。
+// 规则检测只抓高置信度问题，同类合并、每章每类封顶，日常文不刷屏。
+const ARCHAIC_WORDS = ['时辰','半晌','须臾','少顷','顷刻','拂晓','旋即','良久','何故','衣衫','行囊','盘缠','暮色四合','夜幕降临'];
+const WRITTEN_WORDS = ['仿佛','宛如','不禁','不由得','心中涌起','心头涌起','岁月静好','时光荏苒','缓缓地','轻轻地','静静地','深深地','这就是生活','生活就是这样','原来幸福','时光温柔'];
+function charGender(c){
+  const t=[c.name,c.role,c.personality,c.relations].filter(Boolean).join(' ');
+  if(/奶奶|妈妈|母亲|姐姐|妹妹|娘娘|女主|女孩|姑娘|婆婆|阿姨|她/.test(t)) return 'f';
+  if(/爷爷|爸爸|父亲|哥哥|弟弟|男主|男孩|小子|叔叔|伯伯/.test(t)) return 'm';
+  return '';
+}
+function isAnimalChar(c){
+  const t=[c.name,c.role,c.personality].filter(Boolean).join(' ');
+  return /猫|狗|兔|鸟|动物|宠物/.test(t) && !/猫儿庙婆婆|养猫人/.test(t);
+}
+function detailCheck(project, ch, paras){
+  const issues=[]; const add=(level,type,msg,para,suggest)=>issues.push({level,type,msg,chapter:ch.num,paragraph:para||null,suggest:suggest||''});
+  const content=ch.content||'';
+  const chars=(project.settings?.characters||[]).filter(c=>c.name);
+  const folk=String(project.settings?.folkRules||'');
+  const settingsText=JSON.stringify(project.settings||{});
+  const planYear=(String(ch.plan?.storyTime||'').match(/(19|20)\d{2}/)||[])[0];
+  // —— 生活常识 / 物理 / 做饭流程 ——
+  const commonRules=[
+    [/(竹编|竹篓|鱼篓|竹篮|竹筐)[^。！？\n]{0,36}(半篓水|装了?[^。！？\n]{0,8}水|灌[^。！？\n]{0,8}水|盛[^。！？\n]{0,6}水)/,'竹编容器会漏水，不能装水（鱼篓/竹篓装半篓水不合常理）','鱼放湿芋叶/湿布上拎回，倒进水盆养；或换桶/盆装水'],
+    [/(蒸过|蒸好|蒸熟|煮熟|炒好|炖好|做好)的?[^。！？\n]{0,16}(鱼|菜|肉|饭)[^。！？\n]{0,28}(再洗|洗了?一遍|洗了洗|冲洗|涮一涮|拿去洗|又洗)/,'做熟的食物不能再洗一遍（蒸过的鱼再洗流程倒置）','洗净在下锅前完成；蒸坏了就处理掉，重新备新食材'],
+    [/(先蒸|蒸完|蒸好)[^。！？\n]{0,20}(再洗|后洗|洗净)/,'做饭流程倒置：先蒸后洗','顺序改成洗净→处理→下锅蒸'],
+    [/生鱼[^。！？\n]{0,18}挑刺/,'生鱼没法挑刺（刺要蒸熟后才好挑）','蒸熟后再剔刺，或只去鳞去内脏'],
+    [/(小鱼|小鲫鱼|小虾|小泥鳅)[^。！？\n]{0,30}(从[^。！？\n]{0,10}(手|指缝|掌心|手心)[^。！？\n]{0,10}(挣脱|逃跑|逃走|滑出|蹦出|钻出)|挣脱[^。！？\n]{0,10}(手|掌心))/,'小鱼力气小，没法从人手上挣脱逃跑','改成合手前先摆尾钻回石缝/水草，只捧住一捧水'],
+    [/(隆冬|寒冬|大冬天|数九寒天)[^。！？\n]{0,24}(摘西瓜|吃冰棍|穿短袖|荷花开|下河游泳)/,'季节物产对不上：隆冬出现盛夏事物','换成当季物产衣着，或改季节交代'],
+    [/(盛夏|大夏天|三伏天)[^。！？\n]{0,24}(穿棉袄|烤火取暖|雪花飘|结冰|冻得发抖)/,'季节物产对不上：盛夏出现隆冬事物','换成当季物产衣着，或改季节交代'],
+    [/(猫|狗)[^。！？\n]{0,10}(吃巧克力|喝咖啡|吃洋葱|吃葡萄)/,'猫狗不能吃巧克力/咖啡/洋葱/葡萄，有毒','换成猫粮、小鱼干等能吃的食物'],
+  ];
+  paras.forEach((para,i)=>{
+    for(const [re,msg,sug] of commonRules){
+      if(re.test(para) && !/不能装|装不住|没法装|不会再洗|不用再洗/.test(para))
+        add('error','生活常识',msg,i+1,sug);
+    }
+    // 年代物件：以细纲故事时间年份为准
+    if(planYear){
+      const y=Number(planYear);
+      if(y<2005 && /(微信|扫码支付|外卖软件|外卖APP|智能手机|刷短视频)/.test(para))
+        add('error','生活常识',`年代物件穿帮：故事时间${y}年，还没有微信/扫码支付/外卖软件这类东西`,i+1,'换成当年代的物件与联系方式');
+      else if(y<1998 && /(手机|电脑上网|发短信|QQ)/.test(para))
+        add('warn','生活常识',`年代物件可疑：故事时间${y}年，手机/上网在乡下还不普及`,i+1,'确认年代，或换成座机/写信/赶集带话');
+    }
+    // 聘猫规矩：设定里写了聘猫，正文却说买猫
+    if(/聘猫|纳猫/.test(folk+settingsText) && /(买了?一只猫|买猫|花钱买[^。]{0,8}猫)/.test(para))
+      add('warn','生活常识','民俗规矩冲突：讲究聘猫的家庭养猫不说买、说聘（下聘礼、写纳猫契）',i+1,'改成按规矩聘猫：几条小鱼作聘礼，聘完猫才住进家');
+  });
+  // —— 动物说话（娘娘开口） ——
+  const animalCanTalk=/猫能说话|动物能说话|开口说人话|成仙后开口|能口吐人言/.test(folk+settingsText);
+  if(!animalCanTalk) for(const c of chars.filter(isAnimalChar)){
+    paras.forEach((para,i)=>{
+      const speak=new RegExp(c.name+'[^。！？\\n]{0,14}(开口说道|开口说|说道|喊道|问道|说[：:])');
+      const quoted=new RegExp('[“「][^”」]{1,60}[”」][^。！？\\n]{0,10}'+c.name+'[^。！？\\n]{0,6}(说|道|喊|问)');
+      if(speak.test(para)||quoted.test(para))
+        add('error','生活常识',`「${c.name}」是动物，不能开口说人话（除非设定明确写了能说话）`,i+1,'改成喵一声/动作神态表意，傲娇劲儿用姿态写');
+    });
+  }
+  // —— 在场人物：细纲在场名单外的人说话 / 明确不在场又说话 ——
+  const castRaw=ch.plan?.cast||ch.plan?.present||ch.plan?.characters||'';
+  const cast=Array.isArray(castRaw)?castRaw:String(castRaw).split(/[，,、\s]/).filter(Boolean);
+  const speakRe=name=>new RegExp(name+'[^。！？\\n]{0,12}(说道|喊道|问道|开口|说[：:]|道[：:])');
+  if(cast.length) for(const c of chars){
+    if(cast.includes(c.name)) continue;
+    paras.forEach((para,i)=>{ if(speakRe(c.name).test(para)) add('error','在场人物',`「${c.name}」不在本章细纲在场名单（${cast.join('、')}）里，却在现场说话`,i+1,'要么把人写进在场名单并交代到场，要么删掉这句台词'); });
+  }
+  for(const c of chars){
+    let absentAt=-1;
+    paras.forEach((para,i)=>{
+      if(new RegExp(c.name+'[^。！？\\n]{0,16}(不在家|不在场|没在家|没来|不在|去了外地|在外地|还在学校|还在单位)').test(para)) absentAt=i;
+      if(absentAt>=0 && i>absentAt && speakRe(c.name).test(para)){
+        const between=paras.slice(absentAt,i+1).join('');
+        if(!new RegExp(c.name+'[^。！？\\n]{0,16}(回来|到家|进门|赶到|出现|推门)').test(between))
+          add('error','在场人物',`「${c.name}」前面写了不在场，后面没交代回来就开口说话`,i+1,'补一句到场交代，或把台词给在场的人');
+      }
+    });
+  }
+  // —— 时间顺序：年份/年龄倒退（回忆标记豁免） ——
+  const recall=/回忆|想起|那年|小时候|当年|从前|以前|往事|记得/.test(content.slice(0,400));
+  let maxYear=0;
+  paras.forEach((para,i)=>{
+    for(const m of para.matchAll(/(19|20)\d{2}年/g)){
+      const y=Number(m[0].slice(0,4));
+      if(maxYear && y<maxYear-1 && !/回忆|想起|那年|小时候|当年|从前|以前|往事/.test(para))
+        add('error','时间顺序',`年份倒退：前面已到${maxYear}年，这里又回到${y}年且无回忆交代`,i+1,'核对时间线锚点，改年份或补回忆标记');
+      if(y>maxYear) maxYear=y;
+    }
+  });
+  const prev=project.chapters.find(c=>c.num===ch.num-1);
+  if(prev?.content && !recall){
+    const prevYears=[...prev.content.matchAll(/(19|20)\d{2}年/g)].map(m=>Number(m[0].slice(0,4)));
+    const curYears=[...content.slice(0,800).matchAll(/(19|20)\d{2}年/g)].map(m=>Number(m[0].slice(0,4)));
+    if(prevYears.length&&curYears.length&&Math.max(...curYears)<Math.max(...prevYears)-1)
+      add('error','时间顺序',`与上章时间倒退：上章已到${Math.max(...prevYears)}年，本章开头回到${Math.max(...curYears)}年`,1,'核对分卷年代范围，改年份或补回忆交代');
+  }
+  let maxAge=0;
+  paras.forEach((para,i)=>{
+    for(const m of para.matchAll(/(?:他|她|主角|陈闲)?\s*(\d{1,2})\s*岁/g)){
+      const a=Number(m[1]); if(a<3||a>90) continue;
+      if(maxAge && a<maxAge-2 && !/回忆|想起|小时候|当年|那年/.test(para))
+        add('warn','时间顺序',`年龄倒退：前面写过${maxAge}岁，这里变成${a}岁`,i+1,'按出生年份核对年龄');
+      if(a>maxAge) maxAge=a;
+    }
+  });
+  // —— 代词指代 ——
+  for(const c of chars){
+    const g=charGender(c); if(!g||isAnimalChar(c)) continue;
+    const wrong=g==='f'?'他':'她';
+    paras.forEach((para,i)=>{
+      for(const sent of para.split(/[。！？\n]/)){
+        if(sent.includes(c.name) && new RegExp('^[，、]?\\s*'+wrong+'(?!们)').test(sent.slice(sent.indexOf(c.name)+c.name.length))){
+          const others=chars.filter(x=>x!==c&&charGender(x)!==g&&sent.includes(x.name));
+          if(!others.length) add('warn','代词指代',`「${c.name}」是${g==='f'?'女性':'男性'}，同句却用「${wrong}」指代`,i+1,`改成「${g==='f'?'她':'他'}」或直接写名字`);
+        }
+      }
+    });
+  }
+  paras.forEach((para,i)=>{
+    // 它指人
+    for(const c of chars.filter(x=>!isAnimalChar(x))){
+      if(new RegExp(c.name+'[^。！？\\n]{0,20}它').test(para))
+        add('warn','代词指代',`「${c.name}」是人，同句用「它」指代不对`,i+1,'改成他/她或写名字');
+    }
+  });
+  // —— 语言AI味/书面腔 ——
+  let writtenHits=[];
+  paras.forEach((para,i)=>{
+    for(const w of ARCHAIC_WORDS) if(para.includes(w))
+      add('warn','语言AI味',`古代说法「${w}」：主角是现代人，日常文不用文言词（时辰→小时/时候，半晌→好一会儿）`,i+1,'换成现代日常说法');
+    for(const w of WRITTEN_WORDS) if(para.includes(w)) writtenHits.push({w,para:i+1});
+  });
+  const distinct=[...new Set(writtenHits.map(h=>h.w))];
+  if(distinct.length>=3)
+    add('warn','语言AI味',`书面腔/AI味偏重：本章出现${distinct.slice(0,6).join('、')}等${distinct.length}种书面词`,writtenHits[0].para,'换成通俗日常说法：具体、像人说话，不书面不严肃，少排比抒情和总结金句');
+  // 每章每类封顶4条，防刷屏（同类合并在checkProject再做一层）
+  const capped=[]; const perType={};
+  for(const it of issues){ perType[it.type]=(perType[it.type]||0)+1; if(perType[it.type]<=4) capped.push(it); }
+  return capped;
+}
+
 // ---------- 生成后检查：一致性 / 连贯 / 重复 ----------
 function paragraphs(text){ return (text||'').split(/\n+/).map(x=>x.trim()).filter(x=>x.length>=12); }
 function ngrams(text,n=8){ const t=(text||'').replace(/\s/g,''); const set=new Set(); for(let i=0;i+n<=t.length;i++) set.add(t.slice(i,i+n)); return set; }
@@ -404,6 +548,7 @@ function postCheck(project, num){
     const seen=new Map();
     paras.forEach((para,i)=>{ const key=para.slice(0,30); if(seen.has(key)) add('warn','重复',`第${i+1}段与本章第${seen.get(key)}段开头重复`,i+1,'合并或改写'); else seen.set(key,i+1); });
   }
+  issues.push(...detailCheck(project, ch, paras));
   return issues;
 }
 
@@ -418,6 +563,21 @@ function checkPromptBlock(project, num){
   if(ch?.plan?.storyTime) lines.push('本章故事内时间：'+ch.plan.storyTime+(ch.plan.countdown?`，倒计时：${ch.plan.countdown}（与上章衔接，跨天倒计时必须相应减少）`:''));
   const due=(project.state?.foreshadows||[]).filter(f=>Number(f.planChapter||f.resolveChapter)===num&&!f.resolved);
   if(due.length) lines.push('本章计划回收伏笔：'+due.map(f=>f.desc).join('；'));
+
+  // 生成前硬规则注入（时间线锚点/在场名单/代词/常识/通俗语言/民俗规矩）
+  const castRaw=ch?.plan?.cast||ch?.plan?.present||ch?.plan?.characters||'';
+  const castList=Array.isArray(castRaw)?castRaw.join('、'):String(castRaw||'');
+  const charNames=(project.settings?.characters||[]).map(c=>c.name).filter(Boolean).join('、');
+  const stateLoc=(project.state?.characters||[]).map(c=>`${c.name}@${c.location||'?'}`).join('、');
+  lines.push('【细节硬规则·防常识错误】');
+  lines.push('1. 时间线锚点：严格按细纲故事时间和分卷年代推进，年份/年龄/季节只能往前走；写回忆必须明说「想起/那年」。年代物件对齐年份，没发明的东西不许出现。');
+  lines.push('2. 在场人物：本章在场名单='+(castList||'（细纲未填，只写细纲和上章结尾里在场的人）')+'。不在场的人不许说话、不许被对话；人到场/离场要有一句交代，不瞬移。人物状态位置：'+(stateLoc||'（无）')+'。主要人物：'+(charNames||'（无）')+'。');
+  lines.push('3. 代词指代：他/她/它分清，女性用她、男性用他、动物用它或名字；一句里指代不明就直接写名字。对话归属写清谁说的。');
+  lines.push('4. 生活常识：竹编鱼篓/竹篓会漏水不能装水；做饭顺序洗净→处理→下锅，蒸熟的食物不再洗，生鱼不挑刺；小鱼力气小挣不脱人手；季节物产衣着对齐；猫狗不吃巧克力咖啡洋葱葡萄；动物不说人话，用动作神态表意（设定明确允许除外）。');
+  lines.push('5. 语言通俗：休闲日常就说人话，具体、像人说话，不书面不严肃；不用时辰/半晌/须臾等文言词（时辰说小时/时候），少排比抒情、空泛感慨和总结式金句，少仿佛/宛如/不禁这类书面词。主角是现代人，用现代说法。');
+  const folk=project.settings?.folkRules;
+  if(folk) lines.push('6. 民俗规矩与常识禁忌（必须遵守）：\n'+(typeof folk==='string'?folk:JSON.stringify(folk)));
+  else lines.push('6. 民俗规矩：涉及婚丧嫁娶、养猫养狗、祭祀节气等讲究规矩的事，先按老规矩写（如养猫叫聘猫：下聘礼、写纳猫契，聘完猫才住进家），不许想当然。');
   const absent=charStats(project).filter(st=>st.lastScene&&num-st.lastScene>=3);
   if(absent.length) lines.push('久未实景出场人物（本章尽量安排实景台词）：'+absent.map(st=>st.name).join('、'));
   return lines.join('\n');
@@ -513,7 +673,7 @@ const GEN = {
         chapters: Math.max(30, existingChapters.length),
         target_words: project.target_words || 2500,
         existing_volumes: existingVolumes.length ? JSON.stringify(existingVolumes, null, 2) : '（无）',
-        existing_chapters: existingChapters.length ? JSON.stringify(existingChapters, null, 2) : '（无）',
+        existing_chapters: existingChapters.length ? JSON.stringify(existingChapters, null, 2) : '（无）', checks: checkPromptBlock(project, (existingChapters[0]?.num)||1),
       }) },
     ], onDelta: s => sendSse('delta', { text: s }), signal });
   },
@@ -524,7 +684,7 @@ const GEN = {
       { role: 'user', content: renderPrompt('chapter_plan_user', {
         num, setting: settingSummary(project), outline: JSON.stringify(project.outline || {}),
         prevTitle: prev ? prev.title : '（无，本章是第一章）', prevEnding: prev ? (prev.content || '').slice(-600) : '',
-        state: JSON.stringify(project.state || {}),
+        state: JSON.stringify(project.state || {}), checks: checkPromptBlock(project, num),
       }) },
     ], onDelta: s => sendSse('delta', { text: s }), signal });
   },
@@ -754,7 +914,7 @@ function parseSynopsis(text) {
   if (raw.length > 500000) throw new Error('导入内容过长（上限50万字）');
   const sections = splitSections(raw);
   const draft = { title: '', idea: '', genre: '', target_words: 2500,
-    settings: { world: '', factions: '', powerSystem: '', mainConflict: '', pacing: '', theme: '', taboos: '', ending: '', notes: '', ledger: '', bannedPhrases: '', characters: [] },
+    settings: { world: '', factions: '', powerSystem: '', mainConflict: '', pacing: '', theme: '', taboos: '', folkRules: '', ending: '', notes: '', ledger: '', bannedPhrases: '', characters: [] },
     outline: { volumes: [] }, style: { authors: '', features: '' }, foreshadows: [], sections: [], opening: '', state: { characters: [], timeline: [] }, chapterPlans: [] };
   const volSeen = new Set();
   const appendNote = (heading, body) => { draft.settings.notes += (draft.settings.notes ? '\n\n' : '') + `【${heading}】\n${body}`; };
@@ -768,6 +928,7 @@ function parseSynopsis(text) {
     } else if (/一句话梗概|梗概|创意|简介/.test(h) && !/1000|总梗概|卷/.test(h)) { appendField(draft, 'idea', cleanMd(body)); mapped = '创意/梗概'; }
     else if (/主题|总定调|定调/.test(h) && !/结尾/.test(h)) { appendField(draft.settings, 'theme', body); mapped = '设定·主题定调'; }
     else if (/结尾|结局/.test(h)) { appendField(draft.settings, 'ending', body); mapped = '设定·结尾定调'; }
+    else if (/民俗|规矩|聘猫|纳猫|常识禁忌/.test(h)) { appendField(draft.settings, 'folkRules', body); mapped = '设定·民俗规矩与常识禁忌'; }
     else if (/避坑|禁忌|雷区|不要写/.test(h)) { appendField(draft.settings, 'taboos', body); mapped = '设定·避坑禁忌'; }
     else if (/文风|风格/.test(h)) {
       appendField(draft.style, 'features', body); mapped = '文风档案';
@@ -1009,6 +1170,7 @@ function fillImportDraft(draft, raw) {
     if (!c.personality) c.personality = AUTO + '性格待确认，先按温和厚道写，生成后回填。';
     if (!c.role) c.role = idx === 0 ? '主角' : '重要配角';
   });
+  if (!st.folkRules && /聘猫|纳猫/.test(raw)) st.folkRules = pickLines(raw, ['聘猫','纳猫','聘礼'], 4).join('；') || '养猫按规矩聘猫：下聘礼（几条小鱼即可）、写纳猫契，聘完猫才住进家。';
   // 伏笔章号
   const volEnds = draft.outline.volumes.map(v => { const m = (v.chapterRange || '').match(/(\d+)\s*章?\s*$/); return m ? Number(m[1]) : null; }).filter(Boolean);
   draft.foreshadows.forEach((f, i) => {
@@ -1058,14 +1220,14 @@ function fillImportDraft(draft, raw) {
       conflict: '小冲突：日常里的小麻烦或小误会，不虐主，当章化解或留到下章翻盘。' + AUTO,
       hook: '结尾留一点余味或小钩子，引出下一件小事。' + AUTO,
       activeChoice: `${hero}主动做一个小选择（搭把手/做顿饭/去钓鱼/坦白一句），不被推着走。`,
-      storyTime: vol1 ? `${vol1.title}阶段` : '故事开端', countdown: '',
+      storyTime: vol1 ? `${vol1.title}阶段` : '故事开端', countdown: '', cast: (draft.settings.characters||[]).slice(0,4).map(c=>c.name).filter(Boolean).join('、'),
     } };
   });
   // 填充率报告
   const cells = [
     ['创意', draft.idea], ['题材', draft.genre], ['背景世界', st.world], ['地图与势力', st.factions],
     ['力量体系', st.powerSystem], ['主线冲突', st.mainConflict], ['爽点节奏', st.pacing], ['主题定调', st.theme],
-    ['避坑禁忌', st.taboos], ['结尾定调', st.ending], ['设定备注', st.notes], ['数值账本', st.ledger],
+    ['避坑禁忌', st.taboos], ['民俗规矩', st.folkRules], ['结尾定调', st.ending], ['设定备注', st.notes], ['数值账本', st.ledger],
     ['禁用句式', st.bannedPhrases], ['文风', draft.style.features],
   ];
   const filled = cells.filter(([, v]) => v && String(v).trim()).length;
@@ -1105,7 +1267,7 @@ function seedNextPlans(project,start,count){
       conflict:'小冲突：日常里的小麻烦或小误会，不虐主，当章化解或留到下章翻盘，挫折有家人朋友托底。',
       hook:'结尾留一点余味或小钩子，引出下一件小事。',
       activeChoice:`${hero}主动做一个小选择（搭把手/做顿饭/去钓鱼/坦白一句），不被推着走。`,
-      storyTime:vol?`${vol.title}阶段`:'故事推进中',countdown:'',
+      storyTime:vol?`${vol.title}阶段`:'故事推进中',countdown:'',cast:(project.settings?.characters||[]).slice(0,4).map(c=>c.name).filter(Boolean).join('、'),
     }});
   }
   return out;
@@ -1345,12 +1507,13 @@ const server = http.createServer(async (req, res) => {
           if (!problems.length) return json(res, 200, { ok:true, message:'无定位到段落的问题，无需重写', check:report });
           const paras = (ch.content||'').split(/\n+/);
           const style = project.style || {};
-          for (const prob of [...new Map(problems.map(p=>[p.paragraph,p])).values()]) {
+          const byPara=new Map(); for(const p of problems){ if(!byPara.has(p.paragraph)) byPara.set(p.paragraph,{...p,msg:p.msg,suggest:p.suggest||''}); else { const e=byPara.get(p.paragraph); e.msg+='；'+p.msg; if(p.suggest) e.suggest=(e.suggest?e.suggest+'；':'')+p.suggest; } }
+          for (const prob of byPara.values()) {
             const idx = prob.paragraph - 1;
             // 段落序号按非空段计，映射回原文行
             const nonEmpty = paras.map((t,i)=>[t,i]).filter(([t])=>t.trim().length>=12);
             const target = nonEmpty[idx]; if (!target) continue;
-            const usr = `重写下面这段小说正文，解决检查问题：${prob.msg}。建议：${prob.suggest||'换句式与细节'}。保持情节信息与人物不变，不出现禁用句式：${bannedList(project).join('、')}。只输出重写后的段落。\n\n原段落：${target[0]}`;
+            const usr = `重写下面这段小说正文，解决检查问题：${prob.msg}。建议：${prob.suggest||'换句式与细节'}。保持情节信息与人物不变，不出现禁用句式：${bannedList(project).join('、')}。语言通俗日常、不书面不严肃，现代人说法。\n${checkPromptBlock(project, num)}\n只输出重写后的段落。\n\n原段落：${target[0]}`;
             const out = await chatStream({ kind:'chapter', messages:[{role:'system',content:renderPrompt('chapter_system',{genre:project.genre,style_features:style.features||'',style_authors:style.authors||''})},{role:'user',content:usr}], onDelta:()=>{}, signal:ac.signal });
             paras[target[1]] = out.trim();
           }
@@ -1392,7 +1555,7 @@ const server = http.createServer(async (req, res) => {
         else if (kind === 'chapter_plan') full = await GEN.chapterPlan(project, Number(b.num), ac.signal);
         else if (kind === 'chapter') full = await GEN.chapter(project, Number(b.num), ac.signal, b.mode || 'write');
         if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
-        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','ending','notes','ledger','bannedPhrases','characters'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','folkRules','ending','notes','ledger','bannedPhrases','characters'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
         if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，已保留原有分卷与细纲，请重试'); const report = applyOutline(id, o); sendSse('done', { kind, report }); return json(res, 200, { ok: true, report }); }
         if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); const existCh = project.chapters.find(c => c.num === Number(b.num)); const usedT = new Set(project.chapters.map(x => x.title).filter(t => t && !isPlaceholderTitle(t))); const title = normalizeTitleStyle(plan.title) || (isUnifiedTitle(existCh?.title) ? existCh.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), Number(b.num), usedT, Number(b.num) - 1)); upsertChapter(id, Number(b.num), { plan, title, status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
         if (kind === 'chapter') {
@@ -1507,7 +1670,7 @@ function applyOutline(id, outline) {
     for (const gc of genChapters) {
       if (seenGen.has(gc.num)) continue;
       seenGen.add(gc.num);
-      const genPlan = { core: String(gc.core || gc.event || ''), conflict: String(gc.conflict || ''), hook: String(gc.hook || '') };
+      const genPlan = { core: String(gc.core || gc.event || ''), conflict: String(gc.conflict || ''), hook: String(gc.hook || ''), cast: Array.isArray(gc.cast)?gc.cast.join('、'):String(gc.cast||gc.present||''), storyTime: String(gc.storyTime||gc.time||'') };
       const genLen = (genPlan.core + genPlan.conflict + genPlan.hook).replace(/\s/g, '').length;
       const exist = byNum.get(gc.num);
       const title = concreteTitle(gc, exist, genPlan);
@@ -1526,7 +1689,7 @@ function applyOutline(id, outline) {
       } else {
         const merged = { ...(exist.plan || {}) };
         let changed = false;
-        for (const k of ['core', 'conflict', 'hook']) if (!String(merged[k] || '').trim() && genPlan[k].trim()) { merged[k] = genPlan[k]; changed = true; }
+        for (const k of ['core', 'conflict', 'hook', 'cast', 'storyTime']) if (!String(merged[k] || '').trim() && genPlan[k].trim()) { merged[k] = genPlan[k]; changed = true; }
         // 细纲残缺也必须更新标题，不能把待定名留下来
         upsertChapter(id, gc.num, { title, plan: merged, status: 'planned' });
         if (changed || title !== exist.title) report.chaptersUpdated++;
