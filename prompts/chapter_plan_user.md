@@ -22,3 +22,6 @@
 {{state}}
 
 只输出 JSON。
+
+{{checks}}
+细纲必须写清：本章故事时间（年份/季节）、在场人物名单（cast 字段，逗号分隔）、谁不在场。只输出 JSON，字段含 title/core/conflict/hook/cast/storyTime。
