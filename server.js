@@ -137,7 +137,8 @@ function buildExportAll(project) {
   const parts = [project.title];
   if (project.genre) parts.push(`题材：${project.genre}`);
   if (project.idea) parts.push(`【创意 / 梗概】\n${project.idea}`);
-  const settings = formatValue(project.settings);
+  const settings = formatValue({ ...(project.settings || {}), map: undefined });
+  const _mt = mapText(project); if (_mt) parts.push(`【地图：地点·距离·交通·耗时】\n${_mt}`);
   if (settings) parts.push(`【设定集】\n\n${settings}`);
   const style = formatValue(project.style);
   if (style) parts.push(`【文风档案】\n\n${style}`);
@@ -203,6 +204,168 @@ function renderPrompt(name, vars) {
   return tpl.replace(/{{(\w+)}}/g, (_, k) => (vars[k] === undefined || vars[k] === null) ? '' : String(vars[k]));
 }
 
+
+// ---------- 地图：地点节点 / 距离 / 交通方式 / 耗时 / 年代可用性 ----------
+// 晚风定：先根据梗概创作地图，有了地图创作时不出现时间错位，距离多远用什么交通工具清晰明了。
+const KNOWN_PLACES=[
+ ['资阳乡下',['资阳乡下','陈家老宅','乡下老家','老家乡下'],30.05,104.72,'老家'],
+ ['镇上',['镇上','赶集的镇','集镇'],null,null,'集镇'],
+ ['资阳城区',['资阳城区','资阳市区','资阳近郊'],30.12,104.63,'定居地'],
+ ['资阳',['资阳'],30.12,104.63,'城市'],['成都',['成都'],30.57,104.07,'城市'],
+ ['哈尔滨',['哈尔滨工业大学','哈工大','哈尔滨'],45.76,126.65,'求学地'],
+ ['上海',['上海'],31.23,121.47,'城市'],['北京',['北京'],39.90,116.40,'城市'],
+ ['重庆',['重庆'],29.56,106.55,'城市'],['广州',['广州'],23.13,113.26,'城市'],
+ ['深圳',['深圳'],22.55,114.06,'城市'],['杭州',['杭州'],30.27,120.15,'城市'],
+ ['南京',['南京'],32.06,118.80,'城市'],['武汉',['武汉'],30.59,114.31,'城市'],
+ ['西安',['西安'],34.34,108.94,'城市'],['长沙',['长沙'],28.23,112.94,'城市'],
+ ['昆明',['昆明'],25.04,102.71,'城市'],['贵阳',['贵阳'],26.65,106.63,'城市'],
+ ['沈阳',['沈阳'],41.81,123.43,'城市'],['长春',['长春'],43.89,125.32,'城市'],
+ ['大连',['大连'],38.91,121.61,'城市'],['天津',['天津'],39.34,117.36,'城市'],
+ ['济南',['济南'],36.65,117.12,'城市'],['青岛',['青岛'],36.07,120.38,'城市'],
+ ['郑州',['郑州'],34.75,113.63,'城市'],['合肥',['合肥'],31.86,117.28,'城市'],
+ ['福州',['福州'],26.08,119.30,'城市'],['厦门',['厦门'],24.48,118.09,'城市'],
+ ['南昌',['南昌'],28.68,115.86,'城市'],['太原',['太原'],37.87,112.55,'城市'],
+ ['石家庄',['石家庄'],38.04,114.51,'城市'],['兰州',['兰州'],36.06,103.83,'城市'],
+ ['乌鲁木齐',['乌鲁木齐'],43.83,87.62,'城市'],['拉萨',['拉萨'],29.65,91.10,'城市'],
+ ['海口',['海口'],20.04,110.32,'城市'],['三亚',['三亚'],18.25,109.51,'城市'],
+ ['南宁',['南宁'],22.82,108.37,'城市'],['绵阳',['绵阳'],31.47,104.68,'城市'],
+ ['乐山',['乐山'],29.55,103.77,'城市'],['宜宾',['宜宾'],28.75,104.64,'城市'],
+ ['泸州',['泸州'],28.87,105.44,'城市'],['南充',['南充'],30.84,106.11,'城市'],
+ ['达州',['达州'],31.21,107.47,'城市'],['眉山',['眉山'],30.08,103.85,'城市'],
+ ['内江',['内江'],29.58,105.06,'城市'],['自贡',['自贡'],29.34,104.78,'城市'],
+ ['遂宁',['遂宁'],30.53,105.59,'城市'],['广安',['广安'],30.46,106.63,'城市'],
+ ['巴中',['巴中'],31.87,106.75,'城市'],['雅安',['雅安'],29.98,103.01,'城市'],
+];
+const MANUAL_ROUTES={ '资阳乡下|镇上':8,'资阳乡下|资阳城区':25,'镇上|资阳城区':18,'资阳乡下|成都':95,'资阳城区|成都':90,'资阳|成都':90,'资阳乡下|资阳':25 };
+const routeKey=(a,b)=>[a,b].sort().join('|');
+const manualKm=(a,b)=>MANUAL_ROUTES[a+'|'+b]||MANUAL_ROUTES[b+'|'+a]||null;
+function haversineKm(a,b){ if(!a||!b||a.lat==null||b.lat==null) return null; const R=6371,d=x=>x*Math.PI/180; const h=Math.sin(d(b.lat-a.lat)/2)**2+Math.cos(d(a.lat))*Math.cos(d(b.lat))*Math.sin(d(b.lng-a.lng)/2)**2; return 2*R*Math.asin(Math.sqrt(h)); }
+function transportOptions(km){
+  if(!km||km<=0) return [];
+  const opts=[]; const add=(mode,hours,era)=>opts.push({mode,hours:Math.round(hours*10)/10,era});
+  if(km<=15) add('步行',km/5,'一直可用');
+  if(km<=40) add('自行车',km/15,'一直可用（乡下常用）');
+  if(km>=3&&km<=700) add('大巴',km/45+0.5,'1990年代后乡镇班车逐步普及，班次看年代');
+  if(km>=5&&km<=900) add('开车/打车',km/70+0.3,'2000年后私家车普及；此前多靠班车/借车');
+  if(km>=80) add('绿皮火车',km/70+1,'一直可用，慢，需到火车站');
+  if(km>=150) add('动车/高铁',km/220+1,'约2010年后逐步开通（看具体线路年份），此前没有');
+  if(km>=600) add('飞机',km/750+3.5,'2000年后普及；含去机场、安检、落地进城的门到门时间');
+  return opts;
+}
+function makeRoute(from,to,km,note){
+  const options=transportOptions(km);
+  let primary=options[0];
+  if(km>500) primary=options.find(o=>o.mode==='飞机')||options[options.length-1];
+  else if(km>150) primary=options.find(o=>o.mode==='动车/高铁')||options[options.length-1];
+  else if(km>15) primary=options.find(o=>o.mode==='大巴')||options[0];
+  else if(km>3) primary=options.find(o=>o.mode==='自行车')||options[0];
+  return {from,to,distanceKm:km?Math.round(km):null,transport:primary?primary.mode:'',hours:primary?primary.hours:null,
+    era:options.map(o=>`${o.mode}：${o.era}`).join('；'),options,note:note||''};
+}
+function normalizeMap(raw){
+  if(!raw||typeof raw!=='object') return {places:[],routes:[],note:''};
+  const places=[]; const seen=new Set();
+  for(const x of (Array.isArray(raw.places)?raw.places:[])){
+    const name=String(typeof x==='string'?x:x?.name||'').trim(); if(!name||seen.has(name)) continue; seen.add(name);
+    const known=KNOWN_PLACES.find(k=>k[0]===name);
+    places.push({name,aliases:Array.isArray(x?.aliases)?x.aliases.map(String).filter(Boolean):(known?known[1]:[name]),
+      type:String(x?.type||known?.[4]||''),note:String(x?.note||''),lat:x?.lat??known?.[2]??null,lng:x?.lng??known?.[3]??null});
+  }
+  const byName=new Map(places.map(p=>[p.name,p]));
+  const routes=[]; const rseen=new Set();
+  for(const x of (Array.isArray(raw.routes)?raw.routes:[])){
+    const from=String(x?.from||'').trim(),to=String(x?.to||'').trim(); if(!from||!to||from===to) continue;
+    const key=routeKey(from,to); if(rseen.has(key)) continue; rseen.add(key);
+    for(const n of [from,to]) if(!byName.has(n)){ const known=KNOWN_PLACES.find(k=>k[0]===n); const pl={name:n,aliases:known?known[1]:[n],type:known?known[4]:'',note:'',lat:known?known[2]:null,lng:known?known[3]:null}; places.push(pl); byName.set(n,pl); }
+    let km=Number(x.distanceKm||x.distance||x.km)||manualKm(from,to)||null;
+    if(!km){ const h=haversineKm(byName.get(from),byName.get(to)); if(h) km=Math.max(5,Math.round(h*1.25/10)*10); }
+    const base=makeRoute(from,to,km,String(x.note||''));
+    // 用户手改的交通/耗时优先保留，options 按距离重算供参考
+    if(x.transport) base.transport=String(x.transport);
+    if(Number(x.hours)>0) base.hours=Number(x.hours);
+    if(x.era) base.era=String(x.era);
+    routes.push(base);
+  }
+  return {places,routes,note:String(raw.note||''),generatedAt:raw.generatedAt||''};
+}
+function buildMapFromText(text,existing){
+  const raw=String(text||'');
+  const found=[];
+  for(const [name,aliases,lat,lng,type] of KNOWN_PLACES){
+    let idx=-1,hit='';
+    for(const a of aliases){ const i=raw.indexOf(a); if(i>=0&&(idx<0||i<idx)){idx=i;hit=a;} }
+    if(idx>=0){
+      const ctx=raw.slice(Math.max(0,idx-12),idx+hit.length+12);
+      const count=aliases.reduce((n,a)=>n+(raw.split(a).length-1),0);
+      const incidental=aliases.every(a=>{let i=raw.indexOf(a),all=true,any=false;while(i>=0){any=true;if(!/奥运|三台|云台观|新闻|听说/.test(raw.slice(Math.max(0,i-12),i+a.length+12)))all=false;i=raw.indexOf(a,i+a.length);}return !any||all;});
+      if(incidental && /奥运|三台|云台观/.test(ctx)) continue;
+      found.push({name,aliases,type,note:'',lat,lng,_idx:idx});
+    }
+  }
+  // 资阳乡下/资阳城区已在时，裸「资阳」多半指同一带，不重复建节点（除非只出现资阳）
+  let places=found.filter(p=>!(p.name==='资阳'&&found.some(x=>x.name==='资阳乡下'||x.name==='资阳城区')));
+  // 梗概里明说的本地地点（老家/镇上/学校等）补节点
+  if(/赶集/.test(raw)&&!places.some(p=>p.name==='镇上')) places.push({name:'镇上',aliases:['镇上','赶集的镇'],type:'集镇',note:'赶集去处',lat:null,lng:null,_idx:raw.indexOf('赶集')});
+  places.sort((a,b)=>a._idx-b._idx);
+  const routes=[]; const addRoute=(a,b,note)=>{
+    if(!a||!b||a.name===b.name||routes.some(r=>routeKey(r.from,r.to)===routeKey(a.name,b.name))) return;
+    let km=manualKm(a.name,b.name)||null;
+    if(!km){ const h=haversineKm(a,b); if(h) km=Math.max(5,Math.round(h*1.25/10)*10); }
+    if(km) routes.push(makeRoute(a.name,b.name,km,note||'距离为约数，可手改'));
+  };
+  // 本地链：乡下—镇上—城区—省会，逐段连
+  const localOrder=['资阳乡下','镇上','资阳城区','资阳','成都'];
+  const locals=localOrder.map(n=>places.find(p=>p.name===n)).filter(Boolean);
+  for(let i=0;i<locals.length;i++) for(let j=i+1;j<locals.length;j++) addRoute(locals[i],locals[j]);
+  // 人生轨迹大地点两两连（回乡/探亲/聚会都要算行程）；地点太多时只连相邻与首个
+  const majors=places.filter(p=>p.lat!=null);
+  if(majors.length<=8){ for(let i=0;i<majors.length;i++) for(let j=i+1;j<majors.length;j++) addRoute(majors[i],majors[j]); }
+  else { for(let i=1;i<majors.length;i++){ addRoute(majors[i-1],majors[i]); addRoute(majors[0],majors[i]); } }
+  let map=normalizeMap({places:places.map(({_idx,...p})=>p),routes,note:'根据梗概/设定自动生成：距离为约数（直线×1.25估算路程），耗时含进站/安检等门到门时间，可手改。',generatedAt:new Date().toISOString()});
+  if(existing&&(existing.places?.length||existing.routes?.length)){
+    // 已有手改地图不覆盖，只补新地点/新路线
+    const old=normalizeMap(existing);
+    const names=new Set(old.places.map(p=>p.name));
+    for(const p of map.places) if(!names.has(p.name)) old.places.push(p);
+    const keys=new Set(old.routes.map(r=>routeKey(r.from,r.to)));
+    for(const r of map.routes) if(!keys.has(routeKey(r.from,r.to))) old.routes.push(r);
+    map=old;
+  }
+  return map;
+}
+function projectMap(project){ return normalizeMap(project.settings?.map); }
+function mapText(project,relevantText){
+  const map=projectMap(project); if(!map.places.length) return '';
+  const rel=String(relevantText||'');
+  let routes=map.routes;
+  if(rel){ const hit=routes.filter(r=>rel.includes(r.from)||rel.includes(r.to)||map.places.some(p=>(p.name===r.from||p.name===r.to)&&(p.aliases||[]).some(a=>rel.includes(a)))); if(hit.length) routes=hit; }
+  const lines=[`地点：${map.places.map(p=>p.name+(p.type?'（'+p.type+'）':'')).join('、')}`];
+  for(const r of routes.slice(0,20)){
+    const opts=(r.options||[]).map(o=>`${o.mode}约${o.hours}小时`).join('，');
+    lines.push(`- ${r.from} ↔ ${r.to}：约${r.distanceKm||'?'}公里；常用${r.transport||'—'}约${r.hours||'?'}小时${opts?'（'+opts+'）':''}${r.era?'；年代：'+r.era:''}`);
+  }
+  if(map.note) lines.push(map.note);
+  return lines.join('\n');
+}
+function routeLookup(map,from,to){
+  if(from===to) return {distanceKm:0,minHours:0,primaryHours:0,options:[]};
+  // Dijkstra：最快耗时（options 里最快）与常用耗时两套
+  const adj=new Map();
+  const link=(a,b,r)=>{ if(!adj.has(a)) adj.set(a,[]); adj.get(a).push({to:b,r}); };
+  for(const r of map.routes){ link(r.from,r.to,r); link(r.to,r.from,r); }
+  const solve=costFn=>{
+    const dist=new Map([[from,0]]),prev=new Map(),done=new Set();
+    for(;;){ let cur=null,best=Infinity; for(const [n,d] of dist) if(!done.has(n)&&d<best){best=d;cur=n;}
+      if(cur===null||cur===to) break; done.add(cur);
+      for(const e of (adj.get(cur)||[])){ const nd=best+costFn(e.r); if(nd<(dist.get(e.to)??Infinity)){dist.set(e.to,nd);prev.set(e.to,cur);} } }
+    return dist.has(to)?dist.get(to):null;
+  };
+  const minHours=solve(r=>Math.min(...(r.options?.length?r.options.map(o=>o.hours):[r.hours||999])));
+  const primaryHours=solve(r=>r.hours||999);
+  const direct=map.routes.find(r=>routeKey(r.from,r.to)===routeKey(from,to));
+  return {distanceKm:direct?.distanceKm||null,minHours,primaryHours,options:direct?.options||[],direct};
+}
+
 function settingSummary(project) {
   const s = project.settings || {};
   const lines = [];
@@ -218,6 +381,7 @@ function settingSummary(project) {
   push('主题定调', s.theme);
   push('避坑禁忌', s.taboos);
   push('民俗规矩与常识禁忌', s.folkRules);
+  const _mapTxt=mapText(project); if(_mapTxt) push('地图（地点·距离·交通·耗时，行程按此算）', _mapTxt);
   push('结尾定调', s.ending);
   push('设定备注', s.notes);
   push('数值账本', s.ledger);
@@ -362,6 +526,73 @@ function isAnimalChar(c){
   const t=[c.name,c.role,c.personality].filter(Boolean).join(' ');
   return /猫|狗|兔|鸟|动物|宠物/.test(t) && !/猫儿庙婆婆|养猫人/.test(t);
 }
+
+// —— 行程时间错位：按地图距离/交通耗时核对同章跨地点（上午乡下中午哈尔滨=瞬移） ——
+const TIME_MARKS=[['凌晨',3],['清晨',6],['一早',7],['早上',8],['上午',10],['中午',12],['午后',14],['下午',15],['傍晚',18],['黄昏',18],['晚上',20],['夜里',23],['深夜',24]];
+const CN_NUM={一:1,两:2,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10,半:0.5};
+function travelCheck(project,ch,paras,add){
+  const map=projectMap(project); if(map.places.length<2) return;
+  const content=ch.content||'';
+  const planYear=Number((String(ch.plan?.storyTime||'').match(/(19|20)\d{2}/)||[])[0])||Number((content.match(/(19|20)\d{2}年/)||[])[0]?.slice(0,4))||null;
+  // 年代交通可用性
+  if(planYear){
+    const eraRules=[[/(高铁)/,2010,'高铁约2010年后才逐步开通'],[/(动车)/,2007,'动车2007年后才有'],[/(网约车|滴滴打车)/,2013,'网约车2013年后才普及'],[/(共享单车)/,2016,'共享单车2016年后才普及']];
+    paras.forEach((para,i)=>{ for(const [re,y,msg] of eraRules) if(planYear<y&&re.test(para)) add('error','行程时间',`年代交通穿帮：故事时间${planYear}年，${msg}`,i+1,'换成当年代的交通：步行/自行车/大巴/绿皮火车/飞机（看地图年代栏）'); });
+  }
+  const aliasList=[];
+  for(const pl of map.places) for(const a of [...(pl.aliases||[]),pl.name]) if(a&&a.length>=2) aliasList.push([a,pl.name]);
+  aliasList.sort((x,y)=>y[0].length-x[0].length);
+  const scenePlace=sent=>{
+    if(/回忆|想起|电话|视频通话|照片|听说|梦里|新闻|羡慕|想去|打算去|以后去/.test(sent)) return null;
+    for(const [alias,name] of aliasList){
+      let idx=sent.indexOf(alias);
+      while(idx>=0){
+        const before=sent.slice(Math.max(0,idx-8),idx), after=sent.slice(idx+alias.length,idx+alias.length+8);
+        if(/(在|到|回|去|抵达|来到|回到|赶到|出发|住|站在|坐在|离开|从|到了|回到了|来到了|抵达了)$/.test(before)||/^(的宿舍|的家|的街|的车站|的机场|这边|那边|出发|回来|到了)/.test(after)||idx<=2) return name;
+        idx=sent.indexOf(alias,idx+alias.length);
+      }
+    }
+    return null;
+  };
+  const modeHours=(route,sent)=>{
+    const modes=[['绿皮火车',/绿皮|慢车|火车/],['动车/高铁',/高铁|动车/],['飞机',/飞机|航班|飞去|飞到/],['大巴',/大巴|班车|客车/],['开车/打车',/开车|打车|自驾/],['自行车',/自行车|骑车/],['步行',/走路|步行|走着/]];
+    for(const [mode,re] of modes) if(re.test(sent)){ const o=(route.options||[]).find(x=>x.mode===mode); if(o) return {mode,hours:o.hours}; }
+    return null;
+  };
+  let curPlace=null,curClock=null,dayBase=0,pendingDur=null,pendingSent='';
+  paras.forEach((para,pi)=>{
+    for(const sent of para.split(/(?<=[。！？\n])/).filter(x=>x.trim())){
+      if(/第二天|次日|翌日|隔天/.test(sent)) dayBase+=24;
+      else if(/几天后|一周后|半个月后|一个月后|半年后|一年后|多年后|后来/.test(sent)){ curClock=null; }
+      let clock=null;
+      for(const [w,h] of TIME_MARKS) if(sent.includes(w)){ clock=dayBase+h; break; }
+      const hm=sent.match(/(凌晨|早上|上午|中午|下午|傍晚|晚上|夜里)?\s*(\d{1,2})点/);
+      if(hm){ let h=Number(hm[2]); if(/下午|傍晚|晚上|夜里/.test(hm[1]||'')&&h<12) h+=12; clock=dayBase+h; }
+      const place=scenePlace(sent);
+      // 明说耗时：坐了X小时从A到B / X小时后到了B
+      const durM=sent.match(/(?:坐了?|乘|开了?|走|飞|赶路|路上|用了?|花了?)\s*([一两二三四五六七八九十\d]+(?:\.\d+)?|半)\s*(?:个)?小时/)||sent.match(/([一两二三四五六七八九十\d]+(?:\.\d+)?|半)\s*(?:个)?小时后/);
+      const stated=(durM?(CN_NUM[durM[1]]??Number(durM[1])):null)??pendingDur;
+      const sentForMode=sent+' '+pendingSent;
+      if(place&&curPlace&&place!==curPlace){
+        const route=routeLookup(map,curPlace,place);
+        const mh=modeHours(route,sentForMode);
+        const need=mh?mh.hours:route.minHours;
+        if(need!=null&&need>1){
+          if(stated!=null&&stated<need*0.85)
+            add('error','行程时间',`行程时间错位：${curPlace}到${place}约${route.distanceKm||'?'}公里，${mh?mh.mode+'约'+mh.hours+'小时':'最快也要约'+Math.round(need*10)/10+'小时'}，正文却只用了${stated}小时`,pi+1,'按地图改耗时/交通，或把出发时间提前、加转车过夜交代');
+          else if(clock!=null&&curClock!=null&&clock>=curClock&&(clock-curClock)<need*0.85)
+            add('error','行程时间',`行程时间错位：前面还在${curPlace}，${Math.round((clock-curClock)*10)/10}小时后就到了${place}（约${route.distanceKm||'?'}公里，${mh?mh.mode+'约'+mh.hours+'小时':'最快也要约'+Math.round(need*10)/10+'小时'}），等于瞬移`,pi+1,'按地图算行程：提前出发、写清交通与转车，远途该过夜过夜');
+          else if(/一转眼|眨眼间|瞬间|下一秒|转眼就/.test(sent)&&(route.distanceKm||0)>100)
+            add('error','行程时间',`行程时间错位：${curPlace}到${place}约${route.distanceKm}公里，不能一转眼就到`,pi+1,'写清交通工具与耗时，远途至少半天到数天');
+        }
+      }
+      if(place){ curPlace=place; pendingDur=null; pendingSent=''; if(clock!=null) curClock=clock; else if(stated!=null&&curClock!=null) curClock+=stated; }
+      else if(durM){ pendingDur=stated; pendingSent=sent; }
+      else if(clock!=null&&curPlace) curClock=clock;
+    }
+  });
+}
+
 function detailCheck(project, ch, paras){
   const issues=[]; const add=(level,type,msg,para,suggest)=>issues.push({level,type,msg,chapter:ch.num,paragraph:para||null,suggest:suggest||''});
   const content=ch.content||'';
@@ -483,6 +714,7 @@ function detailCheck(project, ch, paras){
   const distinct=[...new Set(writtenHits.map(h=>h.w))];
   if(distinct.length>=3)
     add('warn','语言AI味',`书面腔/AI味偏重：本章出现${distinct.slice(0,6).join('、')}等${distinct.length}种书面词`,writtenHits[0].para,'换成通俗日常说法：具体、像人说话，不书面不严肃，少排比抒情和总结金句');
+  travelCheck(project, ch, paras, add);
   // 每章每类封顶4条，防刷屏（同类合并在checkProject再做一层）
   const capped=[]; const perType={};
   for(const it of issues){ perType[it.type]=(perType[it.type]||0)+1; if(perType[it.type]<=4) capped.push(it); }
@@ -580,6 +812,10 @@ function checkPromptBlock(project, num){
   const folk=project.settings?.folkRules;
   if(folk) lines.push('6. 民俗规矩与常识禁忌（必须遵守）：\n'+(typeof folk==='string'?folk:JSON.stringify(folk)));
   else lines.push('6. 民俗规矩：涉及婚丧嫁娶、养猫养狗、祭祀节气等讲究规矩的事，先按老规矩写（如养猫叫聘猫：下聘礼、写纳猫契，聘完猫才住进家），不许想当然。');
+  const _rel=[ch?.plan?.core,ch?.plan?.conflict,ch?.plan?.hook,ch?.plan?.location,stateLoc].filter(Boolean).join(' ');
+  const _mt=mapText(project,_rel);
+  if(_mt) lines.push('7. 地图与行程（硬规则，防时间错位）：\n'+_mt+'\n跨地点必须按上表距离选交通工具、算耗时：出发/到达时间要对得上，远途写清转车与过夜；不能上午在乡下、中午到哈尔滨。年代没开通的交通（高铁约2010年后逐步开通、网约车2013年后）不许出现。细纲与正文都要写清本章地点与行程。');
+  else lines.push('7. 地图与行程：本作品还没生成地图，先在设定关点「根据梗概生成地图」；跨地点行程按真实距离算耗时，远途不许瞬移。');
   const absent=charStats(project).filter(st=>st.lastScene&&num-st.lastScene>=3);
   if(absent.length) lines.push('久未实景出场人物（本章尽量安排实景台词）：'+absent.map(st=>st.name).join('、'));
   return lines.join('\n');
@@ -759,6 +995,28 @@ const GEN = {
     pr.check = checkProject(pr, null);
     pr.batchReport = { start, count, generated: done, issues: pr.check.issues, charStats: pr.check.charStats };
     return pr;
+  },
+  async map(project, signal, useModel = true) {
+    const text = [project.title, project.genre, project.idea, settingSummary(project),
+      (project.outline?.volumes || []).map(v => v.title + ' ' + (v.summary || '')).join('\n')].filter(Boolean).join('\n');
+    let map = buildMapFromText(text, project.settings?.map);
+    const cfg = getSettings();
+    if (useModel && cfg.baseUrl && cfg.model) {
+      try {
+        const out = await chatStream({ kind: 'setting', messages: [
+          { role: 'system', content: renderPrompt('map_system', {}) },
+          { role: 'user', content: renderPrompt('map_user', { idea: project.idea || '', setting: settingSummary(project), volumes: (project.outline?.volumes || []).map(v => v.title + '：' + (v.summary || '')).join('\n') }) },
+        ], onDelta: () => {}, signal });
+        const gen = normalizeMap(parseJsonLoose(out));
+        // 模型补充的地点/路线并入；已知距离以本地约数/手改为准，不被模型改小
+        const names = new Set(map.places.map(x => x.name));
+        for (const pl of gen.places) if (!names.has(pl.name)) map.places.push(pl);
+        const keys = new Set(map.routes.map(r => routeKey(r.from, r.to)));
+        for (const r of gen.routes) if (!keys.has(routeKey(r.from, r.to))) map.routes.push(r);
+        map = normalizeMap(map);
+      } catch (e) { if (e.name === 'AbortError') throw e; map.note = (map.note || '') + '（模型补充失败，已用梗概自动提取：' + e.message + '）'; }
+    }
+    return map;
   },
   async updateState(project, num, content, signal) {
     const out = await chatStream({ kind: 'setting', messages: [
@@ -1172,6 +1430,7 @@ function fillImportDraft(draft, raw) {
     if (!c.personality) c.personality = AUTO + '性格待确认，先按温和厚道写，生成后回填。';
     if (!c.role) c.role = idx === 0 ? '主角' : '重要配角';
   });
+  st.map = buildMapFromText(raw + '\n' + (st.factions || '') + '\n' + draft.outline.volumes.map(v => v.title + ' ' + (v.summary || '')).join('\n'), st.map);
   if (!st.folkRules && /聘猫|纳猫/.test(raw)) st.folkRules = pickLines(raw, ['聘猫','纳猫','聘礼'], 4).join('；') || '养猫按规矩聘猫：下聘礼（几条小鱼即可）、写纳猫契，聘完猫才住进家。';
   // 伏笔章号
   const volEnds = draft.outline.volumes.map(v => { const m = (v.chapterRange || '').match(/(\d+)\s*章?\s*$/); return m ? Number(m[1]) : null; }).filter(Boolean);
@@ -1222,7 +1481,7 @@ function fillImportDraft(draft, raw) {
       conflict: '小冲突：日常里的小麻烦或小误会，不虐主，当章化解或留到下章翻盘。' + AUTO,
       hook: '结尾留一点余味或小钩子，引出下一件小事。' + AUTO,
       activeChoice: `${hero}主动做一个小选择（搭把手/做顿饭/去钓鱼/坦白一句），不被推着走。`,
-      storyTime: vol1 ? `${vol1.title}阶段` : '故事开端', countdown: '', cast: (draft.settings.characters||[]).slice(0,4).map(c=>c.name).filter(Boolean).join('、'),
+      storyTime: vol1 ? `${vol1.title}阶段` : '故事开端', countdown: '', location: (buildMapFromText(vol1?.title || '').places[0]?.name || ''), travel: '', cast: (draft.settings.characters||[]).slice(0,4).map(c=>c.name).filter(Boolean).join('、'),
     } };
   });
   // 填充率报告
@@ -1235,7 +1494,7 @@ function fillImportDraft(draft, raw) {
   const filled = cells.filter(([, v]) => v && String(v).trim()).length;
   draft.fillReport = { filled, total: cells.length, empty: cells.filter(([, v]) => !(v && String(v).trim())).map(([k]) => k),
     characters: st.characters.length, volumes: draft.outline.volumes.length, foreshadows: draft.foreshadows.length,
-    timeline: draft.state.timeline.length, chapterPlans: draft.chapterPlans.length };
+    timeline: draft.state.timeline.length, chapterPlans: draft.chapterPlans.length, mapPlaces: st.map?.places?.length || 0, mapRoutes: st.map?.routes?.length || 0 };
 }
 
 
@@ -1269,7 +1528,7 @@ function seedNextPlans(project,start,count){
       conflict:'小冲突：日常里的小麻烦或小误会，不虐主，当章化解或留到下章翻盘，挫折有家人朋友托底。',
       hook:'结尾留一点余味或小钩子，引出下一件小事。',
       activeChoice:`${hero}主动做一个小选择（搭把手/做顿饭/去钓鱼/坦白一句），不被推着走。`,
-      storyTime:vol?`${vol.title}阶段`:'故事推进中',countdown:'',cast:(project.settings?.characters||[]).slice(0,4).map(c=>c.name).filter(Boolean).join('、'),
+      storyTime:vol?`${vol.title}阶段`:'故事推进中',countdown:'',location:(buildMapFromText(vol?.title||'').places[0]?.name||''),travel:'',cast:(project.settings?.characters||[]).slice(0,4).map(c=>c.name).filter(Boolean).join('、'),
     }});
   }
   return out;
@@ -1314,6 +1573,10 @@ function mergeImport(project, draft, selected) {
       } else { chars.push(c); report.added.push(`人物「${c.name}」`); }
     }
     settings.characters = chars;
+    if (draft.settings?.map?.places?.length) {
+      if (!settings.map?.places?.length) { settings.map = draft.settings.map; report.added.push(`地图（${draft.settings.map.places.length}地点/${draft.settings.map.routes.length}路线）`); }
+      else report.skipped.push('地图（已有地图，不覆盖手改）');
+    }
   }
   project.settings = settings;
   if (sel('outline')) {
@@ -1547,6 +1810,7 @@ const server = http.createServer(async (req, res) => {
           sendSse('done', { kind, num: start });
           return json(res, 200, pr);
         }
+        if (kind === 'map') { const map = await GEN.map(project, ac.signal, b.useModel !== false); const pr = updateProject(id, { settings: { ...(project.settings || {}), map } }); return json(res, 200, { ok: true, map, project: pr }); }
         if (kind === 'ideas') return json(res, 200, await GEN.ideas(project));
         if (kind === 'style') {
           const st = b.mode === 'sample' ? await GEN.styleFromSample(project, String(b.sample || ''), ac.signal) : await GEN.styleFromAuthor(project, String(b.authors || ''), ac.signal);
@@ -1572,8 +1836,8 @@ const server = http.createServer(async (req, res) => {
         else if (kind === 'outline') full = await GEN.outline(project, ac.signal);
         else if (kind === 'chapter_plan') full = await GEN.chapterPlan(project, Number(b.num), ac.signal);
         else if (kind === 'chapter') full = await GEN.chapter(project, Number(b.num), ac.signal, b.mode || 'write');
-        if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
-        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','folkRules','ending','notes','ledger','bannedPhrases','characters'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const s = { ...project.settings, [b.key]: parseJsonLoose(full, true) }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'setting') { const s = parseJsonLoose(full); if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('设定集生成结果不是对象，请重试'); s.map = normalizeMap(s.map).places.length ? normalizeMap(s.map) : buildMapFromText([project.idea, s.world, s.factions, (project.outline?.volumes||[]).map(v=>v.title+' '+(v.summary||'')).join('\n')].join('\n'), project.settings?.map); updateProject(id, { settings: s, status: 'setting' }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
+        if (kind === 'setting_item') { if (!['world','factions','powerSystem','mainConflict','pacing','theme','taboos','folkRules','ending','notes','ledger','bannedPhrases','characters','map'].includes(b.key)) return json(res, 400, { error: '未知设定项' }); const v = parseJsonLoose(full, true); const s = { ...project.settings, [b.key]: b.key === 'map' ? normalizeMap(v) : v }; updateProject(id, { settings: s }); sendSse('done', { kind }); return json(res, 200, { ok: true, settings: s }); }
         if (kind === 'outline') { const o = parseJsonLoose(full); if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error('大纲生成结果不是对象，已保留原有分卷与细纲，请重试'); const report = applyOutline(id, o); sendSse('done', { kind, report }); return json(res, 200, { ok: true, report }); }
         if (kind === 'chapter_plan') { const plan = parseJsonLoose(full); if (!plan || typeof plan !== 'object' || Array.isArray(plan)) throw new Error('细纲生成结果不是对象，请重试'); const existCh = project.chapters.find(c => c.num === Number(b.num)); const usedT = new Set(project.chapters.map(x => x.title).filter(t => t && !isPlaceholderTitle(t))); const title = normalizeTitleStyle(plan.title) || (isUnifiedTitle(existCh?.title) ? existCh.title : deriveChapterTitle([plan.core, plan.conflict, plan.hook].filter(Boolean).join('。'), Number(b.num), usedT, Number(b.num) - 1)); upsertChapter(id, Number(b.num), { plan, title, status: 'planned' }); updateProject(id, { status: 'chapter' }); sendSse('done', { kind, num: b.num }); return json(res, 200, loadProject(id)); }
         if (kind === 'chapter') {
@@ -1688,7 +1952,7 @@ function applyOutline(id, outline) {
     for (const gc of genChapters) {
       if (seenGen.has(gc.num)) continue;
       seenGen.add(gc.num);
-      const genPlan = { core: String(gc.core || gc.event || ''), conflict: String(gc.conflict || ''), hook: String(gc.hook || ''), cast: Array.isArray(gc.cast)?gc.cast.join('、'):String(gc.cast||gc.present||''), storyTime: String(gc.storyTime||gc.time||'') };
+      const genPlan = { core: String(gc.core || gc.event || ''), conflict: String(gc.conflict || ''), hook: String(gc.hook || ''), cast: Array.isArray(gc.cast)?gc.cast.join('、'):String(gc.cast||gc.present||''), storyTime: String(gc.storyTime||gc.time||''), location: String(gc.location||gc.place||''), travel: String(gc.travel||'') };
       const genLen = (genPlan.core + genPlan.conflict + genPlan.hook).replace(/\s/g, '').length;
       const exist = byNum.get(gc.num);
       const title = concreteTitle(gc, exist, genPlan);
@@ -1707,7 +1971,7 @@ function applyOutline(id, outline) {
       } else {
         const merged = { ...(exist.plan || {}) };
         let changed = false;
-        for (const k of ['core', 'conflict', 'hook', 'cast', 'storyTime']) if (!String(merged[k] || '').trim() && genPlan[k].trim()) { merged[k] = genPlan[k]; changed = true; }
+        for (const k of ['core', 'conflict', 'hook', 'cast', 'storyTime', 'location', 'travel']) if (!String(merged[k] || '').trim() && genPlan[k].trim()) { merged[k] = genPlan[k]; changed = true; }
         // 细纲残缺也必须更新标题，不能把待定名留下来
         upsertChapter(id, gc.num, { title, plan: merged, status: 'planned' });
         if (changed || title !== exist.title) report.chaptersUpdated++;
